@@ -1457,9 +1457,12 @@ def _component_window(h, comp, k, entry, part, f0, f1, hot, on_track, steps, B, 
     its |m| levels and freezing temperature from its own grains, and the lag that implies (information: the bits are
     those of the recording layer, so the component is scored at the recording layer's lag, in targets), its score,
     where it lost its order, and how it follows its grain's recording layer (same final direction; how many steps
-    after the recording layer it decided). rec: the recording layer's rows of this window."""
-    na = np.array(entry["grains"]["component_atoms"][k])
-    o = _window_outcome(h, gx, gy, steps, part, f0, f1, hot, na == 0, on_track, th)
+    after the recording layer it decided). rec: the recording layer's rows of this window. Without a coordinate
+    file there are no per-grain atom counts of the component, and _window_outcome marks its empty grains from the
+    data (its |m| never leaves 0)."""
+    CA = entry["grains"].get("component_atoms")
+    na = None if CA is None else np.array(CA[k])
+    o = _window_outcome(h, gx, gy, steps, part, f0, f1, hot, None if na is None else na == 0, on_track, th)
     rows, par, delays = [], [0, 0], []
     for i, (_, b, want) in enumerate(targets):
         r = dict(bit=b, intended=want, final=round(float(o["final"][i]), 4), minM=round(float(o["minM"][i]), 4))
