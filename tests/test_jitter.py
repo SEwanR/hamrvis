@@ -533,6 +533,43 @@ class Bundles(unittest.TestCase):
                 self.assertGreater(hx[bf[g] + 1], gx[g] - d_pre)
 
 
+class NoCoordinateFallback(unittest.TestCase):
+    """A HAMR write (scenarios/write-only) of which the coordinate and spin files are gone: there is no grain map, so
+    the profile reads the stored grain outlines rasterised onto a pixel mesh (outline_track_profile) instead of the
+    coarse bin of grain centres, whose empty columns used to break the profile into missing sections."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.rundir = os.path.join(cls.tmp, "write-only")
+        shutil.copytree(os.path.join(SCEN, "write-only"), cls.rundir)
+        for root, _dirs, files in os.walk(cls.rundir):
+            for f in files:
+                if f.startswith("atoms-coords") or f.startswith("spins-"):
+                    os.remove(os.path.join(root, f))
+        cls.out = os.path.join(cls.tmp, "b")
+        quiet(reduce.reduce, [cls.rundir], cls.out, False, 1, None, 1)
+        cls.e = json.load(open(os.path.join(cls.out, "manifest.json")))["runs"][0]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_profile_is_the_rasterised_outlines(self):
+        self.assertNotIn("grain_map", self.e)
+        self.assertTrue(any(self.e["grains"]["outline"]))
+        P = self.e["jitter"]["profiles"][0]
+        self.assertAlmostEqual(P["dx"], 0.5, places=4)               # the pixel mesh, not the 1.5 nm centre columns
+        self.assertGreater(len(self.e["jitter"]["transitions"]), 0)  # transitions are found on it
+        nan = [v is None for v in P["m"]]
+        self.assertLess(sum(nan), max(3, len(nan) // 10))            # at most the film edge
+        gap = k = 0
+        for v in nan + [False]:
+            k = k + 1 if v else 0
+            gap = max(gap, k)
+        self.assertLessEqual(gap, 2)                                 # no missing sections (column runs of NaN)
+
+
 class ViewerSwitchFit(unittest.TestCase):
     """The viewer refits the switching curve at the lag in use (app.js switchFit); at the bundle's own lag it is the
     reducer's fit, on the same grains."""

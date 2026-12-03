@@ -11,7 +11,9 @@ The steps, in the order analyse() runs them:
                            the freeze lag it implies on the track centre. Bundles reduced before T_f was taken
                            on-track are brought up to date (update_tf) and every grain is rescored (rescore)
     profile                the mean m_z across the on-track grain-map pixels, per pixel column, at the last frame:
-                           what a reader would see (track_profile)
+                           what a reader would see (track_profile). Without a grain map (no coordinate files),
+                           the stored grain outlines rasterised onto a pixel mesh (outline_track_profile); the
+                           last resort is the grain centres binned in columns (grain_track_profile)
     transitions            every pair of neighbouring bits with opposite polarity (intended_transitions). The
                            intended position is the curved bit boundary b BL - lag(dy) averaged across the track
     detection              each transition is found in a window from the middle of the run before it to the middle
@@ -74,7 +76,8 @@ curved_lag = red.curved_lag   # freeze lag at a distance dy from the track centr
 # What is where (the "# ----" headers below mark the same sections):
 #   command line           add_arguments, _lag_arg, head_model
 #   freezing temperature   freezing_temperatures, on_track_tf, thermal_model, update_tf, rescore
-#   bundle data            grain_series, mz_at, pixel_centres, track_profile
+#   bundle data            grain_series, mz_at, pixel_centres, track_profile, grain_track_profile,
+#                          outline_track_profile
 #   finding a transition   _erf, fit_transition, centroid, _detect, intended_transitions
 #   jitter                 the per-transition detection and the summary (jitter)
 #   curvature              curvature
@@ -313,6 +316,37 @@ def grain_track_profile(model, grain_x, grain_y, grain_mz, track, dy_lo=None, dy
     return p * (np.arange(n) + 0.5), column_mean
 
 
+def outline_track_profile(model, run, mz, pitch=0.5):
+    """(profile, pitch) of the track's m_z profile for a granular VAMPIRE run without a grain map (its coordinate and
+    atom files are gone, so reduce could not build the map; the grain outlines it stored from grain_shapes.txt are
+    what is left of the shapes): the outlines rasterised onto a pixel mesh (pixgrid), the band read the same way
+    as the film grid (track_profile) and the MARS/LLB films (pixel_profile), so a column is no longer missing
+    because its slice of the band holds no grain centre (grain_track_profile). mz: m_z |m| of the grains at the
+    chosen frame, grain order. profile(track, dy_lo=None, dy_hi=None) -> (x of every pixel column, the area-weighted
+    column means, NaN where no outline covers the column)."""
+    from . import pixgrid
+
+    outlines = [o for o in run["grains"]["outline"] if o]
+    rast = pixgrid.rasterize(outlines, pitch)
+    nx, ny = rast["nx"], rast["ny"]
+    num = np.zeros((ny, nx), np.float64)
+    den = np.zeros((ny, nx), np.float64)
+    pj, pi = rast["pixel"] // nx, rast["pixel"] % nx
+    np.add.at(num, (pj, pi), rast["weight"] * np.asarray(mz, dtype=np.float64)[rast["cell"]])
+    np.add.at(den, (pj, pi), rast["weight"])
+    xs = rast["x0"] + (np.arange(nx) + 0.5) * pitch
+    ys = rast["y0"] + (np.arange(ny) + 0.5) * pitch
+
+    def profile(track, dy_lo=None, dy_hi=None):
+        dy = ys - model.track_centre(track)
+        band = (np.abs(dy) <= model.TW / 2) if (dy_lo is None and dy_hi is None) else (dy >= dy_lo) & (dy < dy_hi)
+        dd = den[band].sum(0)
+        nn = num[band].sum(0)
+        return xs, np.where(dd > 0, nn / np.maximum(dd, 1e-30), np.nan)
+
+    return profile, float(pitch)
+
+
 # ------------------------------------------------------------------------------------------------ finding a transition
 def _erf(x):
     """erf to 1.5e-7 (Abramowitz and Stegun 7.1.26), vectorised, so no scipy is needed."""
@@ -456,8 +490,9 @@ def _jitter(model, profile_of_track, w_min, lag, skip_first=0, detector="centroi
             track_subset=None):
     """The transition search of jitter() on pre-built profiles: profile_of_track(track, dy_lo, dy_hi) ->
     (x of every column, the column's m_z) and w_min the smallest transition width the fit attempts
-    (the profile's resolution). Bundle entry: the grain map's pixels (jitter), or, for a grain-based run
-    (no grain map), the track's grains binned in columns (grain_track_profile called from analyse).
+    (the profile's resolution). Bundle entry: the grain map's pixels (jitter), or for a run without a grain map
+    the grain outlines rasterised onto a pixel mesh (outline_track_profile) or, without those, the track's grains
+    binned in columns (grain_track_profile; both called from analyse).
     track_subset: the tracks to include (default: all, as for a pooled analysis; a window's own track for a
     per-window one)."""
     # The intended position of a transition is the curved boundary b BL - lag(dy) averaged across the track, as the
@@ -1026,6 +1061,15 @@ def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns,
 
             def profile_of_track(track, dy_lo=None, dy_hi=None):
                 return pprof(track, t_last, dy_lo, dy_hi)
+        elif any(o for o in run["grains"].get("outline") or []):
+            # no grain map (the coordinate and atom files are gone) but the grain outlines are stored: read the
+            # band on the pixel mesh from the outlines -- the coarse bin of grain centres leaves a column
+            # whenever no centre falls in it (the missing-section profiles)
+            pprof, pitch = outline_track_profile(model, run, grain_mz)
+            w_min = pitch / 4
+
+            def profile_of_track(track, dy_lo=None, dy_hi=None):
+                return pprof(track, dy_lo, dy_hi)
         else:
             # the profile is the column means of the track's grains binned in columns (the coarse-grained fallback)
             def profile_of_track(track, dy_lo=None, dy_hi=None):
