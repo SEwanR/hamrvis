@@ -294,13 +294,62 @@ def grain_columns(run_dir, n_grains, need=0):
     return names, need
 
 
+def material_file_keys(run_dir):
+    """{key: (value, unit)} of the run's material file (material:file), or None without one."""
+    name = Input(run_dir).str("material:file")
+    path = os.path.join(run_dir, name) if name else None
+    return read_keys(path) if path and os.path.isfile(path) else None
+
+
+def statistic_groups(run_dir):
+    """VAMPIRE's statistical groups, resolved from the material file the way VAMPIRE's statistics module does it
+    (the run log prints the table as 'Statistics group m : material, ...'): in file order, materials that share a
+    number on material[n]:statistic-group form one group (in the order the numbers first appear), and a material
+    without one forms a group of its own. An ordered list of 0-based material lists ([] without a material file)."""
+    mat = material_file_keys(run_dir)
+    if not mat:
+        return []
+    idx = [int(k.split("[")[1].split("]")[0]) for k in mat if k.startswith("material[")]
+    n = max(idx + [int(float(mat["material:num-materials"][0])) if "material:num-materials" in mat else 0])
+    groups, seen = [], {}
+    for m in range(1, n + 1):
+        v = mat.get(f"material[{m}]:statistic-group", ("",))[0]
+        key = int(float(v)) if v else m                # no number: a group of its own, in file order
+        if key not in seen:
+            seen[key] = len(groups)
+            groups.append([])
+        groups[seen[key]].append(m - 1)
+    return groups
+
+
 def material_block(run_dir, n_grains, n_materials):
     """First column of grain.txt's grain:material-magnetisation block (per grain, per material: mx, my, mz direction,
     |m|, each normalised by the moment of its own atoms), or None without one or after a keyword of unknown width."""
-    width = dict(magnetisation=4 * n_grains, **{"mean-magnetisation-length": n_grains})
+    width = dict(magnetisation=4 * n_grains, **{"mean-magnetisation-length": n_grains,
+                                                 "group-magnetisation": 4 * len(statistic_groups(run_dir)) * n_grains})
     col = 0
     for k in (k.split(":", 1)[1] for k in Input(run_dir).keys if k.startswith("grain:")):
         if k == "material-magnetisation":
+            return col
+        if k in _GRAIN_LEAD:
+            col += len(_GRAIN_LEAD[k])
+        elif k in width:
+            col += width[k]
+        elif k != "output-rate":
+            return None
+    return None
+
+
+def group_block(run_dir, n_grains, n_groups, n_materials):
+    """First column of grain.txt's grain:group-magnetisation block (per grain, per group, in grain order: the group's
+    own mx, my, mz direction and |m| over its materials, normalised by the group's own saturation moment), or None
+    without one or after a keyword of unknown width."""
+    width = dict(magnetisation=4 * n_grains, **{"mean-magnetisation-length": n_grains,
+                                                 "group-magnetisation": 4 * n_groups * n_grains,
+                                                 "material-magnetisation": 4 * n_materials * n_grains})
+    col = 0
+    for k in (k.split(":", 1)[1] for k in Input(run_dir).keys if k.startswith("grain:")):
+        if k == "group-magnetisation":
             return col
         if k in _GRAIN_LEAD:
             col += len(_GRAIN_LEAD[k])

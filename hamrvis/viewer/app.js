@@ -46,7 +46,7 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 
 // ------------------------------------------------------------------------------------------------ state
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
-            z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
+            z: 0, rw: 10, playing: false, storyAll: false, storyComps: false, stAll: false, cells: false, pol: false, hx: null,
             win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, follow: true, wv: 0, setSel: 0, reSel: -1,
             lag: { mode: "measured", custom: 0, centres: "" },    // freeze lag used to score the write (viewer state only)
             ax: { x: { auto: true, lo: null, hi: null }, y: { auto: true, lo: null, hi: null } },   // decision-plot axes (null/free = auto-fit)
@@ -564,8 +564,12 @@ async function loadParts(d) {
   for (const [k, c] of C.entries())
     parts.push({ key: k, label: c.name, series: k === 0 ? base : c.series ? await loadSeries(d, c.series.replace(/\.\w+$/, ""), `_${c.dir}`) : null,
       own: own(k), kind: kind(k) });
-  // shortcut: the whole grain is built from series held whole; a long series (read in blocks) offers its components only
-  if (parts.every(P => P.series && !P.series.ov) && e.grains.component_moments)
+  // the whole grain: the run's recorded grain:magnetisation (kept as its own series for grouped runs), else built
+  // from the components' series held whole (their moment-weighted mean); a long series (read in blocks) offers its
+  // components only
+  if (gs.whole)
+    parts.unshift({ key: "whole", label: "Whole grain", series: await loadSeries(d, gs.whole.replace(/\.\w+$/, ""), "_whole"), own: false, kind: "all" });
+  else if (parts.every(P => P.series && !P.series.ov) && e.grains.component_moments)
     parts.unshift({ key: "whole", label: "Whole grain", series: wholeGrain(d, parts.map(P => P.series)), own: false, kind: "all" });
   return parts;
 }
@@ -1636,7 +1640,7 @@ function drawScrub() {
   }
   const has = n => d.out && d.cols.some(c => c.endsWith(n));
   setNote("scrub", [has("M_norm_l") && "grey: |M| of the film, 0 at the bottom to 1 at the top",
-    componentCurves(d, 1).length && "coloured: M<sub>z</sub> of each component (output:material-magnetisation)",
+    componentCurves(d, 1).length && "coloured: M<sub>z</sub> of each component (output:group-magnetisation, or per-material from output:material-magnetisation)",
     has("M_norm_z") && "dark: M<sub>z</sub>, −1 at the bottom to +1 at the top", d.model && "bands: bits as written in time (red ↑, blue ↓)", "marker: now"]);
   const x = tx(S.f);
   ctx.fillStyle = css("--ink"); ctx.fillRect(x - 1, 0, 2, h);
@@ -1645,17 +1649,31 @@ function drawScrub() {
   c.setAttribute("aria-valuetext", timeText(d, d.time[S.f]));
 }
 
-// M_z of each component against time, from output:material-magnetisation (VAMPIRE's m<k>M_norm_* columns, one per
-// material, each normalised by its own moment): the mean over the component's materials weighted by atoms x moment
+// M_z of each component against time: the component's own columns when it is exactly one of VAMPIRE's statistical
+// groups (output:group-magnetisation's grp<k>M_norm_*, the group's mean over the whole run), else the mean over the
+// component's materials from output:material-magnetisation (the m<k>M_norm_* columns, each normalised by its own
+// moment) weighted by atoms x moment
 function componentCurves(d, nc) {
   const C = comps(d.e);
-  if (C.length < 2 || !d.out || !C.every(c => c.material_atoms && c.moments)) return [];
+  if (C.length < 2 || !d.out) return [];
   const col = n => d.cols.indexOf(n), out = [];
+  const groups = d.e.groups;   // VAMPIRE's statistical groups (0-based materials), recorded with output:group-magnetisation
   C.forEach((c, k) => {
+    const name = `M_z ${c.name}`, colk = MAT_COLOURS[k % MAT_COLOURS.length];
+    let zc = -1, lc = -1;
+    if (groups) {
+      const gk = groups.findIndex(g => g.length === c.types.length && g.every(t => c.types.includes(t)));
+      if (gk >= 0) { zc = col(`grp${gk}M_norm_z`); if (zc >= 0) lc = col(`grp${gk}M_norm_l`); }
+    }
+    if (zc >= 0 && lc >= 0) {
+      out.push({ key: name, v: r => d.out[r * nc + zc] * d.out[r * nc + lc], col: colk, lo: -1, hi: 1, thin: true });
+      return;
+    }
+    if (!c.material_atoms || !c.moments) return;
     const parts = c.types.map((t, j) => ({ z: col(`m${t}M_norm_z`), l: col(`m${t}M_norm_l`), w: c.material_atoms[j] * c.moments[j] })).filter(p => p.z >= 0 && p.l >= 0 && p.w > 0);
     if (!parts.length) return;
     const W = parts.reduce((s, p) => s + p.w, 0);
-    out.push({ key: `M_z ${c.name}`, v: r => parts.reduce((s, p) => s + p.w * d.out[r * nc + p.z] * d.out[r * nc + p.l], 0) / W, col: MAT_COLOURS[k % MAT_COLOURS.length], lo: -1, hi: 1, thin: true });
+    out.push({ key: name, v: r => parts.reduce((s, p) => s + p.w * d.out[r * nc + p.z] * d.out[r * nc + p.l], 0) / W, col: colk, lo: -1, hi: 1, thin: true });
   });
   return out;
 }
@@ -1797,9 +1815,12 @@ function drawInspector() {
     rows.push([mk("peak T", "c"), U.temp(a.peakT)], [mk("lowest |m|", "r"), fmt(a.minM, 3)]);
   }
   el.innerHTML = `<h2>Grain ${e.grains.id[g]} ${chip}</h2>` + kv(rows) + grainComponents(d, g) +
-    (d.g && d.nF > 1 ? `<svg id="story" role="img" aria-label="Grain history"></svg>` + (d.model ? `<label class="toggle"><input type="checkbox" id="story-all" ${S.storyAll ? "checked" : ""}> whole run</label>` : "") : "");
+    (d.g && d.nF > 1 ? `<svg id="story" role="img" aria-label="Grain history"></svg>`
+      + (d.model ? `<label class="toggle"><input type="checkbox" id="story-all" ${S.storyAll ? "checked" : ""}> whole run</label>` : "")
+      + (storyOverlays(d, g).length ? `<label class="toggle"><input type="checkbox" id="story-comps" ${S.storyComps ? "checked" : ""}> show the other components</label>` : "") : "");
   if (d.g && d.nF > 1) drawStory(d, g, a);
   const cb = $("story-all"); if (cb) cb.onchange = () => { S.storyAll = cb.checked; redraw(); };
+  const cc = $("story-comps"); if (cc) cc.onchange = () => { S.storyComps = cc.checked; redraw(); };
 }
 // one row per component of grain g: its atoms, m_z now, lowest |m|, laser T at its decision, outcome (its own analysis)
 function grainComponents(d, g) {
@@ -1911,6 +1932,19 @@ function grainSamples(d, g, f0, f1, step) {
     .catch(err => { d.err = d.err || `grain series: ${err.message}`; _samples.delete(key); redraw(); });
   return res;
 }
+// the run's other components for grain g, drawn behind the one shown: their |m| and m_z from a grain series held
+// whole (a long block series can't be sampled cheaply here), in each component's colour
+function storyOverlays(d, g) {
+  const out = [];
+  for (const P of d.parts || []) {
+    if (P.key === d.comp || !P.series || !P.series.g || P.series.g.blocks) continue;
+    const V = Object.assign(Object.create(d), { ov: null, ovB: 0, g: P.series.g, gs: P.series.gs });
+    out.push({ key: P.key, label: P.label,
+      col: typeof P.key === "number" ? MAT_COLOURS[P.key % MAT_COLOURS.length] : P.key === "whole" ? css("--muted") : css("--down"),
+      mz: f => gmz(V, f, g), ml: f => gml(V, f, g) });
+  }
+  return out;
+}
 function drawStory(d, g, a) {
   const svg = $("story"), w = svg.clientWidth || 288, H = 290, NS = "http://www.w3.org/2000/svg";
   svg.setAttribute("viewBox", `0 0 ${w} ${H}`);
@@ -1933,19 +1967,34 @@ function drawStory(d, g, a) {
   panels.push({ key: "mz", name: "m<tspan baseline-shift='sub' font-size='9'>z</tspan>", lo: -1, hi: 1, v: vmz, col: css("--up"), ref: 0, series: true });
   if (m) panels.push({ key: "Bz", name: `B<tspan baseline-shift='sub' font-size='9'>z</tspan> (${U.headUnit()})`, lo: -m.p.Hpeak, hi: m.p.Hpeak, v: f => { const hd = m.head(d.steps[f]); return m.inBox(gx, gy, hd) ? m.field(d.steps[f]) * m.p.field_uz : 0; }, col: css("--down"), ref: 0 });
   const fs = []; for (let f = f0; f <= f1; f += pst) fs.push(f);
-  REC.story = { g, f0, f1, pst, ready: !(d.ov && !sampled.ready), panels: panels.map(P => ({ key: P.key, pts: fs.map(f => [f, P.v(f)]) })) };
+  const overlays = S.storyComps ? storyOverlays(d, g) : [];
+  REC.story = { g, f0, f1, pst, ready: !(d.ov && !sampled.ready),
+    comps: overlays.length ? overlays.map(o => ({ key: o.key, label: o.label, ml: fs.map(f => o.ml(f)), mz: fs.map(f => o.mz(f)) })) : [],
+    panels: panels.map(P => ({ key: P.key, pts: fs.map(f => [f, P.v(f)]) })) };
   const L = 6, R = 6, top = 4, gap = 8, bot = 16, ph = (H - top - bot - gap * (panels.length - 1)) / panels.length;
   const tx = f => L + (f - f0) / Math.max(1, f1 - f0) * (w - L - R);
+  const legendAt = panels.findIndex(P => P.series);                 // the panel that carries the component legend
   panels.forEach((P, i) => {
     const y0 = top + i * (ph + gap), yv = v => y0 + ph - (v - P.lo) / (P.hi - P.lo) * ph;
     el("rect", { x: L, y: y0, width: w - L - R, height: ph, fill: "none", stroke: css("--rule") });
     if (P.ref != null) el("line", { x1: L, x2: w - R, y1: yv(P.ref), y2: yv(P.ref), stroke: css("--muted"), "stroke-dasharray": "3 3" });
+    if (P.series) overlays.forEach(o => {                            // the run's other components, behind the one shown
+      const vv = P.key === "m" ? o.ml : o.mz; let first = true, dd = "";
+      for (let f = f0; f <= f1; f += pst) { const v = vv(f); if (v == null || v !== v) continue;
+        dd += (first ? "M" : "L") + tx(f).toFixed(1) + " " + yv(v).toFixed(1); first = false; }
+      el("path", { d: dd, fill: "none", stroke: o.col, "stroke-width": 1.1, "stroke-opacity": .85 });
+    });
     let dd = "";
     if (!(P.series && d.ov && !sampled.ready)) { let first = true;   // a story still filling in: skip its not-yet-fetched values
       for (let f = f0; f <= f1; f += pst) { const v = P.v(f); if (v == null || v !== v) continue;
         dd += (first ? "M" : "L") + tx(f).toFixed(1) + " " + yv(v).toFixed(1); first = false; } }
     el("path", { d: dd, fill: "none", stroke: P.col, "stroke-width": 1.5 });
     const t = el("text", { x: L + 5, y: y0 + 12, fill: css("--muted"), "font-size": 11, "font-family": css("--font") }); t.innerHTML = P.name;
+    if (i === legendAt) overlays.forEach((o, j) => {                 // a colour key for the overlaid components, top-right
+      const x0 = w - R - 74, y = y0 + 9 + j * 11;
+      el("line", { x1: x0, x2: x0 + 10, y1: y, y2: y, stroke: o.col, "stroke-width": 2 });
+      const t = el("text", { x: x0 + 13, y: y + 3.5, fill: css("--ink"), "font-size": 10, "font-family": css("--font") }); t.textContent = o.label;
+    });
   });
   const df = a && a.decision_step != null ? frameAt(d, a.decision_step) : null;
   if (df != null && df >= f0 && df <= f1) el("line", { x1: tx(df), x2: tx(df), y1: top, y2: H - bot, stroke: css("--ok"), "stroke-width": 1.2 });
@@ -2049,8 +2098,9 @@ function drawAnalysis() {
         between the middles of the runs either side; intended position b·BL − lag. Jitter = std of detected − intended; their mean is the offset.</li>
       <li><b>Side-track erasure</b>: for grains ordered (|m${sub("z")}| ≥ ${th.settled}) before the laser came near them and at the end, erased = 1 − mean(sign before × sign after)
         in each |dy| bin: 0 kept, about 1 randomised or rewritten. Written = mean(sign after × intended). Half-widths: where each falls through 0.5.</li>` : ""}
-      ${many ? `<li><b>Components</b>: the magnetic materials of the same heights (and core–shell size) form one component; each has its own grain series
-        (grain:material-magnetisation) and is analysed as above with its own |m| levels, freezing T and lag. VAMPIRE's laser has no z dependence, so every component of a grain
+      ${many ? `<li><b>Components</b>: the magnetic materials of the same heights (and core–shell size) form one component (a statistical group of the material file, from --components-from-groups, when the run asked for
+        output:group-magnetisation); each has its own grain series
+        (grain:group-magnetisation, or grain:material-magnetisation) and is analysed as above with its own |m| levels, freezing T and lag. VAMPIRE's laser has no z dependence, so every component of a grain
         sees the same temperature: their differences come from the materials. <b>Order lost</b>: the laser temperature at the grain centre where the stretch of |m| below its erased level that holds its lowest |m| began.
         <b>Parallel</b>: a component's final m${sub("z")} has the sign of its grain's recording layer (both settled). <b>Delay</b>: how long after the recording layer it was decided.</li>` : ""}
     </ul></details>
@@ -3120,8 +3170,10 @@ function drawDetails() {
     comps(e).forEach((c, k) => run.push([k ? c.name : `${c.name} (recording layer)`, [c.materials && `materials ${c.materials.join(", ")}`,
       c.z_nm && `z ${fmt(c.z_nm[0], 2)}–${fmt(c.z_nm[1], 2)} nm`, c.atoms != null && `${c.atoms.toLocaleString()} magnetic atoms`,
       k === 0 ? "scored against the bits as the grains" : c.series ? "own grain series and analysis" : "atom columns only (no grain series of its own)"].filter(Boolean).join(" · ")]));
-    if (e.grain_series) run.push(["grain magnetisation", apart ? "each component alone (from grain:material-magnetisation); Whole grain: their moment-weighted mean"
-      : "VAMPIRE's grain:magnetisation, which holds every component of each grain (add grain:material-magnetisation for each alone)"]);
+    if (e.grain_series) run.push(["grain magnetisation", apart ? (gs.whole
+        ? "each component alone (from grain:group-magnetisation); Whole grain: as VAMPIRE recorded it in grain:magnetisation"
+        : "each component alone (from grain:group-magnetisation or grain:material-magnetisation); Whole grain: their moment-weighted mean")
+      : "VAMPIRE's grain:magnetisation, which holds every component of each grain (add grain:material-magnetisation or grain:group-magnetisation for each alone)"]);
     if (e.components_from) run.push(["components", `given with ${e.components_from}`]);
     const only = CA.length ? e.grains.id.filter((_, g) => !CA[0][g] && CA.some(a => a[g])) : [];
     if (only.length) run.push(["grain IDs without a recording layer", `${only.join(", ")}: other components only (a continuous layer over the gaps, which VAMPIRE numbers as a grain); left out of the recording layer's analysis`]);

@@ -117,21 +117,25 @@ def run_report(r, opts):
                     f"{' (estimated from the file size)' if est else ''} ({_mb(gbytes)} in the bundle)")
             except ValueError as err:
                 say(f"  grain views   no: grain.txt not usable: {err}")
-        comps = red.components(d, opts.get("components"))
+        comps = red.components(d, opts.get("components"), by_group=opts.get("components_from_groups", False))
         if len(comps) > 1:
             n_mat = len(red.material_moments(d))
-            apart = all(vp.material_block(x, nG, n_mat) is not None for x in r.dirs)
+            mat = all(vp.material_block(x, nG, n_mat) is not None for x in r.dirs) and vp.coord_files(d)
+            n_grp = len(vp.statistic_groups(d))
+            grp = bool(n_grp) and "grain:group-magnetisation" in inp.keys \
+                and all(vp.group_block(x, nG, n_grp, n_mat) is not None for x in r.dirs)
             for k, c in enumerate(comps):
                 say(f"  {'components' if k == 0 else '':14s}{c['name']}: materials {', '.join(str(t + 1) for t in c['types'])}, "
                     f"heights {c['height'][0]:g}-{c['height'][1]:g}" + (" (recording layer)" if k == 0 else ""))
-            if apart:
+            if mat or grp:
                 size += gbytes * (len(comps) - 1)
-                say(f"                each component's grain series and analysis from grain:material-magnetisation "
+                say(f"                each component's grain series and analysis from "
+                    f"{'grain:group-magnetisation ' if grp else ''}grain:material-magnetisation "
                     f"(+{len(comps) - 1} grain series in the bundle)")
             elif os.path.exists(vp.grain_path(d)):
                 gm = os.path.getsize(vp.grain_path(d))
-                say(f"                grain.txt has no grain:material-magnetisation: the grain series holds every component "
-                    f"together; with it each is shown alone (grain.txt about {1 + n_mat}x larger, ~{_mb(gm * (1 + n_mat))})")
+                say(f"                grain.txt has no grain:group-magnetisation or grain:material-magnetisation: the "
+                    f"grain series holds every component together; with either each is shown alone")
     # atoms
     cfiles = vp.coord_files(d)
     snaps = red.run_snapshots(r.dirs, inp.num("sim:time-step", 1e-15, "time")) if cfiles else []

@@ -1058,6 +1058,147 @@ class ComponentGrouping(unittest.TestCase):
         mat = "material[1]:material-name=FePt\nmaterial[1]:maximum-height=0.5\nmaterial[2]:material-name=FePt\nmaterial[2]:minimum-height=0.5\n"
         self.assertEqual(self.group(mat), [("FePt (0–0.5)", [0]), ("FePt (0.5–1)", [1])])
 
+    def test_by_group(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        open(os.path.join(d, "input"), "w").write("material:file = m.mat\n")
+        open(os.path.join(d, "m.mat"), "w").write(
+            "material[1]:material-name=FePt1\nmaterial[1]:statistic-group=1\n"
+            "material[2]:material-name=FePt2\nmaterial[2]:statistic-group=1\n"
+            "material[3]:material-name=FePt3\nmaterial[3]:statistic-group=1\n"
+            "material[4]:material-name=fill\nmaterial[4]:non-magnetic=keep\n"
+            "material[5]:material-name=CGC1\nmaterial[5]:maximum-height=0.5\nmaterial[5]:statistic-group=2\n"
+            "material[6]:material-name=CGC2\nmaterial[6]:minimum-height=0.5\nmaterial[6]:statistic-group=2\n"
+            "material[7]:material-name=CGC3\nmaterial[7]:maximum-height=0.5\nmaterial[7]:statistic-group=2\n"
+            "material[8]:material-name=sensor\nmaterial[8]:non-magnetic=keep\n")
+        self.assertEqual(vp.statistic_groups(d), [[0, 1, 2], [3], [4, 5, 6], [7]])   # fill (without a number) is a group of one
+        self.assertEqual([(c["name"], c["types"]) for c in reduce.components(d, by_group=True)],
+                         [("FePt", [0, 1, 2]), ("CGC", [4, 5, 6])])               # the group spans the two CGC layers; lowest first
+        self.assertEqual([(c["name"], c["types"]) for c in reduce.components(d)],
+                         [("CGC (0–0.5)", [4, 6]), ("FePt", [0, 1, 2]), ("CGC (0.5–1)", [5])])   # the default keeps the layers apart
+
+    def test_by_group_needs_the_groups(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        open(os.path.join(d, "input"), "w").write("material:file = m.mat\n")
+        open(os.path.join(d, "m.mat"), "w").write("material[1]:material-name=FePt\n")
+        with self.assertRaises(SystemExit):
+            reduce.components(d, by_group=True)
+
+
+class StatisticalGroups(unittest.TestCase):
+    """The material file's statistic-groups (scenarios/three-layers plus statistic-group lines and
+    grain/output:group-magnetisation): --components-from-groups makes the real materials the components, and their
+    grain series is their group's own rows, as VAMPIRE recorded them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.src = os.path.join(SCEN, "three-layers", "write")
+        cls.d = copy_run(cls.src, os.path.join(cls.tmp, "three-layers", "write"))
+        inp = open(os.path.join(cls.d, "input")).read()
+        open(os.path.join(cls.d, "input"), "w").write(inp.replace("grain:material-magnetisation\n",
+                                                                  "grain:group-magnetisation\ngrain:material-magnetisation\n")
+                                                         .replace("output:material-magnetisation\n",
+                                                                  "output:group-magnetisation\noutput:material-magnetisation\n"))
+        open(os.path.join(cls.d, "m.mat"), "a").write("material[1]:statistic-group=11\nmaterial[2]:statistic-group=12\n"
+                                                       "material[4]:statistic-group=13\n")
+        nG = 17
+        rows = np.loadtxt(os.path.join(cls.d, "grain.txt"))
+        mat = rows[:, 1 + 4 * nG:].reshape(-1, nG, 4, 4)                                  # [frames, grains, materials, 4]
+        grp = np.stack([mat[:, :, 0], mat[:, :, 1], np.zeros_like(mat[:, :, 0]), mat[:, :, 3]],
+                       axis=1).reshape(-1, 4 * 4 * nG)                                     # the group rows (one material each)
+        np.savetxt(os.path.join(cls.d, "grain.txt"), np.hstack([rows[:, :1 + 4 * nG], grp, mat.reshape(-1, 4 * 4 * nG)]),
+                   fmt="%.12g")
+        lines, out = open(os.path.join(cls.d, "output")).read().splitlines(), []
+        for ln in lines:
+            s = ln.strip()
+            if not s or s.startswith("#"):
+                out.append(ln)
+                continue
+            p = s.split()
+            grp = p[:6] + p[6:10] + p[10:14] + ["0"] * 4 + p[18:22]                        # the groups' columns after s0M_norm_*, the materials' as before
+            if ln.startswith("Real_time"):
+                out.append(" ".join(p[:6] + [f"grp{g}M_norm_{a}" for g in (0, 1, 2, 3) for a in "xyzl"] + p[6:]))
+            else:
+                out.append(" ".join(grp + p[6:]))
+        open(os.path.join(cls.d, "output"), "w").write("\n".join(out) + "\n")
+        cls.dir = os.path.dirname(cls.d)
+        cls.out = os.path.join(cls.tmp, "b")
+        with contextlib.redirect_stdout(io.StringIO()):
+            reduce.reduce([cls.dir], cls.out, workers=1, opts=dict(components_from_groups=True))
+        cls.e = json.load(open(os.path.join(cls.out, "manifest.json")))["runs"][0]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_components_are_the_real_materials(self):
+        self.assertEqual([(c["name"], c["types"], c["dir"]) for c in self.e["components"]],
+                         [("FePt", [0], "top"), ("soft", [1], "cap"), ("cap", [3], "cap2")])
+        self.assertEqual(self.e["components_from"], "--components-from-groups")
+        self.assertEqual(self.e["groups"], [[0], [1], [2], [3]])                         # fill (group 2) has no moments recorded in components
+        self.assertIn("grp3M_norm_z", self.e["output"]["columns"])
+
+    def test_series_are_the_recorded_group_rows(self):
+        nG = 17
+        rows = np.loadtxt(os.path.join(self.d, "grain.txt"))
+        grp = rows[:, 1 + 4 * nG:1 + 4 * nG + 4 * 4 * nG].reshape(-1, nG, 4, 4)           # [frames, grains, groups, 4]
+        self.assertEqual(self.e["grain_series"]["components"], "apart")
+        for k, gi in enumerate((0, 1, 3)):
+            name = "grains.i16" if k == 0 else self.e["components"][k]["series"]
+            got = np.fromfile(os.path.join(self.out, "write", name), np.int16).reshape(-1, nG, 4) / 32767
+            self.assertLess(np.abs(got - np.clip(grp[:, :, gi], -1, 1)).max(), 1 / 32767, k)
+        self.assertEqual(self.e["grain_series"]["whole"], "grains_whole.i16")          # the run's recorded whole grain
+        w = rows[:, 1:1 + 4 * nG].reshape(-1, nG, 4)
+        got = np.fromfile(os.path.join(self.out, "write", "grains_whole.i16"), np.int16).reshape(-1, nG, 4) / 32767
+        self.assertLess(np.abs(got - np.clip(w, -1, 1)).max(), 1 / 32767)
+        self.assertIn("component_moments", self.e["grains"])                              # grain:material-magnetisation is still there
+
+    def test_group_only_run_still_offers_the_whole_grain(self):
+        # no grain/output:material-magnetisation: the components keep their groups' own rows and the manifest keeps
+        # the per-component moments the viewer needs for its "Whole grain" entry (they need no grain.txt block)
+        d = copy_run(self.d, os.path.join(self.tmp, "group-only-run", "write"),
+                     lambda t: t.replace("grain:material-magnetisation\n", "").replace("output:material-magnetisation\n", ""))
+        nG = 17
+        rows = np.loadtxt(os.path.join(d, "grain.txt"))
+        np.savetxt(os.path.join(d, "grain.txt"), rows[:, :1 + 4 * nG + 4 * 4 * nG], fmt="%.12g")                   # cut the material block
+        out = []
+        for l in open(os.path.join(d, "output")).read().splitlines():
+            out.append(" ".join(l.split()[:24]) if l.strip() and not l.startswith("#") else l)                     # cut the materials' columns
+        open(os.path.join(d, "output"), "w").write("\n".join(out) + "\n")
+        bo = os.path.join(self.tmp, "group-only")
+        with contextlib.redirect_stdout(io.StringIO()):
+            reduce.reduce([os.path.dirname(d)], bo, workers=1, opts=dict(components_from_groups=True))
+        e = json.load(open(os.path.join(bo, "manifest.json")))["runs"][0]
+        self.assertEqual(e["grain_series"]["components"], "apart")
+        self.assertIn("component_moments", e["grains"])                              # the viewer's "Whole grain" from these
+        self.assertNotIn("m0M_norm_z", e["output"]["columns"])
+        self.assertIn("grp3M_norm_z", e["output"]["columns"])
+        rows = np.loadtxt(os.path.join(d, "grain.txt"))
+        grp = rows[:, 1 + 4 * nG:1 + 4 * nG + 4 * 4 * nG].reshape(-1, nG, 4, 4)           # [frames, grains, groups, 4]
+        for k, gi in enumerate((0, 1, 3)):
+            name = "grains.i16" if k == 0 else e["components"][k]["series"]
+            got = np.fromfile(os.path.join(bo, "write", name), np.int16).reshape(-1, nG, 4) / 32767
+            self.assertLess(np.abs(got - np.clip(grp[:, :, gi], -1, 1)).max(), 1 / 32767, k)
+        self.assertEqual(e["grain_series"]["whole"], "grains_whole.i16")          # the viewer's "Whole grain": as recorded
+        w = rows[:, 1:1 + 4 * nG].reshape(-1, nG, 4)
+        got = np.fromfile(os.path.join(bo, "write", "grains_whole.i16"), np.int16).reshape(-1, nG, 4) / 32767
+        self.assertLess(np.abs(got - np.clip(w, -1, 1)).max(), 1 / 32767)
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(bo), 0)
+
+    def test_verify_passes(self):
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(self.out), 0)
+
+    def test_the_flags_are_mutually_exclusive(self):
+        with self.assertRaises(SystemExit):
+            reduce.reduce([self.dir], os.path.join(self.tmp, "clash"), workers=1,
+                           opts=dict(components=["a=1", "b=2", "c=4"], components_from_groups=True))
+
 
 class CappedGrains(unittest.TestCase):
     """A cap made per grain (scenarios/capped-grains): the cap material lies in each grain's column, without

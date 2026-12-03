@@ -103,18 +103,21 @@ def _stem(names):
     return stem if stem else "+".join(names)
 
 
-def components(run_dir, override=None):
+def components(run_dir, override=None, by_group=False):
     """Magnetic components of a run: [{name, types (0-based materials), height [min, max], core_shell}], the recording
     layer first. Materials with the same minimum-height, maximum-height and core-shell-size (VAMPIRE's defaults 0, 1, 1)
     form one component: the sublattice copies and alloy parts of one layer merge, layers (and core and shell) stay
     apart. The recording layer is the lowest (smallest core first); the others follow by height. The material
     element (material[n]:material-element) is for drawing only and is not used. override: ["NAME=1,2,3", ...]
     (1-based materials, in that order, the first the recording layer) replaces the grouping; every magnetic
-    material must be in exactly one. [] without a material file."""
+    material must be in exactly one. by_group: one component per VAMPIRE statistical group of magnetic materials
+    (material[n]:statistic-group in the material file - the real materials, VAMPIRE's sublattice copies and alloy
+    parts merged), the lowest first. [] without a material file."""
     mat = _material_file(run_dir)
     if not mat:
-        if override:
-            raise SystemExit(f"--components: {run_dir} has no material file to take the materials from")
+        if override or by_group:
+            raise SystemExit(f"{override and '--components' or '--components-from-groups'}: {run_dir} has no material "
+                             "file to take the materials from")
         return []
     every = {int(k.split("[")[1].split("]")[0]) - 1 for k in mat if k.startswith("material[")}
     mags = sorted(every - set(_material_flag(mat, "non-magnetic")))
@@ -137,6 +140,17 @@ def components(run_dir, override=None):
         listed = [t for c in comps for t in c["types"]]
         if len(set(listed)) != len(listed) or set(listed) != set(mags):
             raise SystemExit(f"--components: each magnetic material ({', '.join(str(m + 1) for m in mags)}) must be in exactly one component")
+    elif by_group:
+        if not any(mat.get(f"material[{m + 1}]:statistic-group", ("",))[0] for m in mags):
+            raise SystemExit(f"--components-from-groups: {run_dir}'s material file gives no material[n]:statistic-group "
+                             "for a magnetic material: name the real materials there first (grouped, the run log prints "
+                             "the resolved groups as 'Statistics group m : ...')")
+        comps = [dict(name=_stem([_material_name(mat, m) for m in types]), types=types)
+                 for types in (sorted(set(g) & set(mags)) for g in vp.statistic_groups(run_dir)) if types]
+        listed = [t for c in comps for t in c["types"]]
+        if len(set(listed)) != len(listed) or set(listed) != set(mags):
+            raise SystemExit(f"--components-from-groups: the statistic groups do not cover the run's "
+                             f"{len(mags)} magnetic materials ({', '.join(str(m + 1) for m in mags)}) exactly once")
     else:
         groups = {}
         for m in mags:
@@ -146,6 +160,8 @@ def components(run_dir, override=None):
     for c in comps:
         lo, hi, cs = (min(shape[t][i] for t in c["types"]) if i == 0 else max(shape[t][i] for t in c["types"]) for i in range(3))
         c.update(height=[lo, hi], core_shell=cs, materials=[_material_name(mat, t) for t in c["types"]])
+    if by_group:                                           # override keeps the given order; heights order the rest
+        comps.sort(key=lambda c: (c["height"][0], c["height"][1], c["core_shell"]))
     names = [c["name"] for c in comps]
     for c in comps:                                  # two components of one name (one alloy in two layers): say where
         if names.count(c["name"]) > 1:
@@ -996,24 +1012,37 @@ def grains_alone(block, W):
     return np.column_stack([v / np.where(m > 0, m, 1)[:, None], m])
 
 
-def _component_weights(dirs, entry, n_grains):
-    """(W [components, grains, materials] for grains_alone, each component's moments only; first column of the
-    material block in each job's grain.txt), or None when the grain series must keep grain:magnetisation (then the
-    grains hold every component's atoms)."""
+def _component_series(dirs, entry, n_grains):
+    """(mat, group, Wk) of ways to show each component alone: mat is (W [components, grains, materials] of each
+    component's moments only, for grains_alone; first column of the material block in each job's grain.txt), from
+    grain:material-magnetisation and the coordinate files; group is (the VAMPIRE statistics group index of each
+    component, None where its materials are not exactly one statistical group; first column of the group block in
+    each job), from grain:group-magnetisation alone (the group's own rows, as recorded, no coordinate files needed;
+    kept only when every component has a row in the group block or in mat); Wk is each component's per-grain atoms
+    x moment, from the coordinate files (the viewer builds "Whole grain" as their moment-weighted mean), or None.
+    (None, None) in the first two means the grain series keeps grain:magnetisation."""
     mu = material_moments(dirs[0])
-    if entry["grains"]["id"] != list(range(n_grains)) or not vp.coord_files(dirs[0]):
-        return None
-    W = grain_material_weights(dirs[0], n_grains, len(mu))
-    if W is None:
-        return None
-    offs = [vp.material_block(d, n_grains, len(mu)) for d in dirs]
-    if None in offs:
-        return None
-    W = W * mu
-    Wk = np.zeros((len(entry["components"]),) + W.shape)
-    for k, c in enumerate(entry["components"]):
-        Wk[k][:, c["types"]] = W[:, c["types"]]
-    return Wk, offs
+    comps = entry["components"]
+    mat = None
+    Wk = None
+    if entry["grains"]["id"] == list(range(n_grains)) and vp.coord_files(dirs[0]):
+        W = grain_material_weights(dirs[0], n_grains, len(mu))
+        if W is not None:
+            W = W * mu
+            Wk = np.zeros((len(comps),) + W.shape)
+            for k, c in enumerate(comps):
+                Wk[k][:, c["types"]] = W[:, c["types"]]
+            offs = [vp.material_block(d, n_grains, len(mu)) for d in dirs]
+            if None not in offs:
+                mat = (Wk, offs)
+    group = None
+    sg = vp.statistic_groups(dirs[0])
+    if sg and "grain:group-magnetisation" in vp.Input(dirs[0]).keys:
+        idx = [next((k for k, g in enumerate(sg) if set(g) == set(c["types"])), None) for c in comps]
+        offs = [vp.group_block(d, n_grains, len(sg), len(mu)) for d in dirs]
+        if None not in offs and (mat is not None or all(i is not None for i in idx)):
+            group = (idx, offs)
+    return mat, group, Wk
 
 
 def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
@@ -1025,12 +1054,16 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
     name = os.path.join(out_dir, "grains.f32" if f32 else "grains.i16")
     stops = _resume_steps(dirs)[1:] + [None]
     lead, count, held = [], 0, None
-    comp = _component_weights(dirs, entry, n_grains) if _n_components(entry) > 1 else None
-    kinds = component_dirs(entry) if comp else ["top"]
+    mat, group, Wk = _component_series(dirs, entry, n_grains) if _n_components(entry) > 1 else (None, None, None)
+    n_grp = len(vp.statistic_groups(dirs[0])) if group else 0
+    kinds = component_dirs(entry) if (mat or group) else ["top"]
     names_out = [name] + [os.path.join(out_dir, f"grains_{k}.{'f32' if f32 else 'i16'}") for k in kinds[1:]]
     frames = [{} for _ in kinds]
+    # the run's recorded whole grain (its grain:magnetisation): its components are each kept from their group's own
+    # rows, so the recorded whole grain is kept in its own series (the viewer's "Whole grain")
+    wname = os.path.join(out_dir, f"grains_whole.{'f32' if f32 else 'i16'}") if group else None
 
-    def keep(row_lead, ms):
+    def keep(row_lead, ms, w):
         lead.append(row_lead)
         step = int(np.rint(row_lead[0] / dt))
         for m, out, fr in zip(ms, outs, frames):
@@ -1038,12 +1071,20 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
             (m.astype(np.float32) if f32 else np.rint(np.clip(m, -1, 1) * 32767).astype(np.int16)).tofile(out)
             if step in check_steps and step not in fr:
                 fr[step] = m.astype(np.float32)                 # the checks work on float32, as before
+        if w is not None and wout is not None:
+            (w.astype(np.float32) if f32 else np.rint(np.clip(w, -1, 1) * 32767).astype(np.int16)).tofile(wout)
 
     with contextlib.ExitStack() as stack:
         outs = [stack.enter_context(open(n + ".tmp", "wb")) for n in names_out]
+        wout = stack.enter_context(open(wname + ".tmp", "wb")) if wname else None
         for j, (d, stop) in enumerate(zip(dirs, stops)):
-            off = comp[1][j] if comp else None
-            names, rows = vp.grain_rows(d, n_grains, off + comp[0][0].size * 4 if comp else 0)
+            moff, goff = (mat[1][j] if mat else None), (group[1][j] if group else None)
+            need = 0
+            if mat:
+                need = max(need, moff + mat[0][0].size * 4)
+            if group:
+                need = max(need, goff + 4 * n_grp * n_grains)
+            names, rows = vp.grain_rows(d, n_grains, need)
             ti, si, ci = (names.index(k) if k in names else None for k in ("time", "step", "temperature"))
             if ti is None and si is None:   # neither grain:real-time nor grain:time-steps: frames every output-rate steps
                 if len(dirs) > 1:
@@ -1055,36 +1096,46 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
                 if stop is not None and t / dt > stop + 0.5:
                     continue
                 row_lead = (t, v[ci] if ci is not None else np.nan)
-                if comp:
-                    block = v[off:off + comp[0][0].size * 4].reshape(*comp[0][0].shape, 4)
-                    m = [grains_alone(block, W) for W in comp[0]]
+                if mat or group:
+                    mblock = v[moff:moff + mat[0][0].size * 4].reshape(*mat[0][0].shape, 4) if mat else None
+                    gblock = v[goff:goff + 4 * n_grp * n_grains].reshape(n_grains, n_grp, 4) if group else None
+                    w = v[len(names):len(names) + 4 * n_grains].reshape(n_grains, 4) if wname else None
+                    gk = group[0] if group else [None] * len(entry["components"])
+                    m = [gblock[:, gk[k]] if gk[k] is not None
+                         else grains_alone(mblock, mat[0][k]) if mat
+                         else v[len(names):len(names) + 4 * n_grains].reshape(n_grains, 4)
+                         for k in range(len(entry["components"]))]
                 else:
                     m = [v[len(names):len(names) + 4 * n_grains].reshape(n_grains, 4)]
+                    w = None
                 if count % every == 0:      # thinned frames: the last one is kept too (below); the analysis uses the kept frames
-                    keep(row_lead, m)
+                    keep(row_lead, m, w)
                     held = None
                 else:
-                    held = (row_lead, m)
+                    held = (row_lead, m, w)
                 count += 1
         if held:
             keep(*held)
-    for n in names_out:
+    for n in names_out + ([wname] if wname else []):
         os.replace(n + ".tmp", n)
     lead = np.array(lead, np.float64).reshape(-1, 2)
     lead.tofile(os.path.join(out_dir, "grain_lead.f64"))
     entry["grain_series"] = dict(frames=len(lead), lead=["time", "temperature"], columns=names)
     if _n_components(entry) > 1:
-        # each component alone (from grain:material-magnetisation), or VAMPIRE's grain:magnetisation of all of them
-        entry["grain_series"]["components"] = "apart" if comp else "together"
-        if comp:
+        # each component alone (from grain:group-magnetisation rows or grain:material-magnetisation), or VAMPIRE's
+        # grain:magnetisation of all of them
+        entry["grain_series"]["components"] = "apart" if (mat or group) else "together"
+        if mat or group:
             for c, n in zip(entry["components"][1:], names_out[1:]):
                 c["series"] = os.path.basename(n)
-            # each component's moment in each grain (atoms x moment): the whole grain is their moment-weighted mean
-            entry["grains"]["component_moments"] = [[float(f"{v:.6g}") for v in W.sum(1)] for W in comp[0]]
+            if wname:
+                entry["grain_series"]["whole"] = os.path.basename(wname)
+            if Wk is not None:   # each component's moment in each grain (atoms x moment): the viewer's "Whole grain"
+                entry["grains"]["component_moments"] = [[float(f"{v:.6g}") for v in W.sum(1)] for W in Wk]   # is their moment-weighted mean
         else:
             entry["notes"] = entry.get("notes", []) + [
                 f"the grain magnetisation of grain.txt holds every component of each grain ({', '.join(c['name'] for c in entry['components'])}); "
-                "with grain:material-magnetisation in the input (and coordinate files) each is shown alone, with its own analysis"]
+                "with grain:group-magnetisation or grain:material-magnetisation in the input (and coordinate files, for the latter) each is shown alone, with its own analysis"]
     if f32:
         entry["grain_series"]["dtype"] = "f32"
     if every > 1:
@@ -1092,7 +1143,9 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
     if len(lead) * n_grains * 8 * (2 if f32 else 1) > GRAIN_WHOLE_MAX:
         for k, n in enumerate(names_out):
             write_grain_overview(n, out_dir, entry, n_grains, f32, "" if k == 0 else "_" + kinds[k])
-    return lead, dict(frames=frames[0], comps=[dict(frames=f) for f in frames[1:]] if comp else None)
+        if wname:
+            write_grain_overview(wname, out_dir, entry, n_grains, f32, "_whole")
+    return lead, dict(frames=frames[0], comps=[dict(frames=f) for f in frames[1:]] if (mat or group) else None)
 
 
 GRAIN_WHOLE_MAX = 512e6    # above this size (bytes) the viewer reads the grain series in blocks, not all at once
@@ -1739,8 +1792,12 @@ def reduce(paths, out, volume=True, every=1, freezing_T=None, workers=None, name
     """opts (all optional, defaults give today's bundle): precision 8|16|32 (snapshot grids), grain_precision
     16|32, grain_every, snapshots (False: leave the spin snapshots out), top_max, layer_max, thresholds
     {decision, heated, settled, full_field} of the write analysis, mem (bytes: memory budget for the snapshot
-    workers; default what is free), components ["NAME=1,2,3", ...] (replaces the grouping of the materials). Run again with the same arguments after an interruption to carry on."""
+    workers; default what is free), components ["NAME=1,2,3", ...] (replaces the grouping of the materials),
+    components_from_groups (bool: the components from the material file's statistic-group, the real materials).
+    Run again with the same arguments after an interruption to carry on."""
     opts = opts or {}
+    if opts.get("components") and opts.get("components_from_groups"):
+        raise SystemExit("--components and --components-from-groups both set the components: choose one")
     runs = rn.find(paths, order)
     if not runs:
         raise SystemExit(f"no run directories (folders with an 'input' file) in {paths}")
@@ -1782,7 +1839,7 @@ def reduce(paths, out, volume=True, every=1, freezing_T=None, workers=None, name
                  dt=inp.num("sim:time-step", 1e-15, "time"), monte_carlo=rn.is_monte_carlo(inp),
                  size_nm=inp.system_size(),
                  magnetic_types=magnetic_types(run))
-        comps = components(run, opts.get("components"))
+        comps = components(run, opts.get("components"), by_group=opts.get("components_from_groups", False))
         if comps:
             e["components"] = comps
             mu = material_moments(run)
@@ -1791,6 +1848,10 @@ def reduce(paths, out, volume=True, every=1, freezing_T=None, workers=None, name
                 c["moments"] = [float(mu[t]) if t < len(mu) else 1.72 for t in c["types"]]   # muB, for output:material-magnetisation
             if opts.get("components"):
                 e["components_from"] = "--components"
+            elif opts.get("components_from_groups"):
+                e["components_from"] = "--components-from-groups"
+        if "grain:group-magnetisation" in inp.keys:      # VAMPIRE's statistical groups (0-based materials, by group index)
+            e["groups"] = [sorted(g) for g in vp.statistic_groups(run) if g]
         if e["magnetic_types"] is None:
             e["notes"] = ["every material counted as magnetic: the material file is missing or names no material[n] keys"]
         if vp.atom_data_missing(run):

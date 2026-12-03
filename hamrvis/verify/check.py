@@ -10,7 +10,8 @@ stored encodings and roundings:
     grain map             the grain with most magnetic atoms in each column, -1 without any, exact
     components            the magnetic materials of each (same heights and core-shell size), exact
     grain series          int16: within half a step (0.5/32767); float32: float32 of grain.txt's value; each
-                          component's own series (grain:material-magnetisation) the same way
+                          component's own series (grain:group-magnetisation / grain:material-magnetisation) the
+                          same way, as is the recorded whole grain (grain:magnetisation, kept for grouped runs)
     snapshot columns and  int8: 0.5/127, int16: 0.5/32767, float32: float32 rounding; empty pixels marked empty;
     layers                window snapshots are rebuilt from the complete snapshot before them
     lowest |m|            within one step of 1/255 (hamrvis keeps the column |m| in float32)
@@ -158,8 +159,22 @@ def check_run(bundle, e, res, every=1, log=None):
         series = [("grain series", "grains")]
         if apart:
             series += [(f"{c['name']} grain series", c["series"].rsplit(".", 1)[0]) for c in e["components"][1:]]
+        groups = ref.statistic_groups(src)   # VAMPIRE's statistical groups (0-based materials)
+        gmag = ref.group_magnetisation(src, nG) if groups else None
+        if gs.get("whole"):                 # the run's recorded whole grain, kept as its own series (grouped runs)
+            series.append(("Whole grain (recorded)", gs["whole"].rsplit(".", 1)[0]))
         for k, (what, stem) in enumerate(series):
-            if apart:                       # component k alone: leave every other material out
+            if what == "Whole grain (recorded)":
+                want = ref.grain_magnetisation(src, nG)
+            elif apart and gmag is not None:   # component k alone; its group's own row when it is exactly one statistical group
+                gi = next((i for i, g in enumerate(groups) if sorted(g) == sorted(comps[k])), None)
+                if gi is not None:
+                    want = gmag[:, :, gi]
+                else:
+                    typ, _ = ref.coordinates(src)
+                    out = {int(t) for t in np.unique(typ)} - set(comps[k])
+                    want = ref.grain_magnetisation_alone(src, nG, typ, ref.grain_ids(src), out)
+            elif apart:                      # component k alone: leave every other material out
                 typ, _ = ref.coordinates(src)
                 out = {int(t) for t in np.unique(typ)} - set(comps[k])
                 want = ref.grain_magnetisation_alone(src, nG, typ, ref.grain_ids(src), out)

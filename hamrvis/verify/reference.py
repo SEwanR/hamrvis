@@ -220,6 +220,60 @@ def material_components(run):
     return [[m - 1 for m in sorted(shape) if shape[m] == sh] for sh in sorted(set(shape.values()))]
 
 
+def statistic_groups(run):
+    """VAMPIRE's statistical groups [(0-based materials), ...], resolved from the material file the way VAMPIRE's
+    statistics module does (the run log prints the table): materials that share a number on
+    material[n]:statistic-group form one group, in the order the numbers first appear; a material without one is a
+    group of its own. [] without a material file."""
+    keys = _material_keys(run)
+    if not keys or "material:num-materials" not in keys:
+        return []
+    n = int(float(keys["material:num-materials"][0]))
+    groups, seen = [], {}
+    for m in range(1, n + 1):
+        v = keys.get(f"material[{m}]:statistic-group", ("", ""))[0]
+        k = int(float(v)) if v else m
+        if k not in seen:
+            seen[k] = len(groups)
+            groups.append([])
+        groups[seen[k]].append(m - 1)
+    return groups
+
+
+def group_magnetisation(run, n_grains):
+    """float64 [frames, grains, groups, 4] (per grain, in grain order, per group: the group's mx, my, mz direction and
+    |m|, normalised by the group's own saturation moment) of grain.txt's grain:group-magnetisation block, or None
+    without the key or an unknown-width keyword before it."""
+    width = {"time-steps": 1, "real-time": 1, "temperature": 1, "electron-temperature": 1, "phonon-temperature": 1,
+             "applied-field-strength": 1, "applied-field-unit-vector": 3, "magnetisation": 4 * n_grains,
+             "mean-magnetisation-length": n_grains}
+    groups = statistic_groups(run)
+    width["group-magnetisation"] = 4 * n_grains * len(groups)
+    keys = _material_keys(run)
+    if keys and "material:num-materials" in keys:
+        width["material-magnetisation"] = 4 * n_grains * int(float(keys["material:num-materials"][0]))
+    skip, found = 0, False
+    for k in parse_input(input_path(run)):
+        if not k.startswith("grain:"):
+            continue
+        if k[6:] == "group-magnetisation":
+            found = True
+            break
+        if k[6:] in width:
+            skip += width[k[6:]]
+        elif k[6:] != "output-rate":
+            return None
+    if not found or not len(groups):
+        return None
+    n_grp = len(groups)
+    frames = []
+    for line in open(grain_file(run)):
+        if line.strip() and not line.startswith("#"):
+            v = [float(x) for x in line.split()]
+            frames.append(v[skip:skip + 4 * n_grp * n_grains])
+    return np.array(frames).reshape(len(frames), n_grains, n_grp, 4) if frames else None   # per grain, each group's 4 values
+
+
 def grain_magnetisation_alone(run, n_grains, types, grains, leave_out):
     """float64 [frames, grains, 4] (mx, my, mz, |m|): grain magnetisation of the materials not in leave_out, from
     grain.txt's grain:material-magnetisation block (grains x materials x 4, each pair normalised by its own moment,
@@ -237,7 +291,8 @@ def grain_magnetisation_alone(run, n_grains, types, grains, leave_out):
             w[g, t] += mu[t]
     widths = {"time-steps": 1, "real-time": 1, "temperature": 1, "electron-temperature": 1, "phonon-temperature": 1,
               "applied-field-strength": 1, "applied-field-unit-vector": 3, "magnetisation": 4 * n_grains,
-              "mean-magnetisation-length": n_grains}
+              "mean-magnetisation-length": n_grains,
+              "group-magnetisation": 4 * n_grains * len(statistic_groups(run))}
     skip = 0
     for k in parse_input(input_path(run)):
         if k.startswith("grain:"):

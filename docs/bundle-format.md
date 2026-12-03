@@ -60,7 +60,8 @@ runs: [ {                 in run order (the order the runs started), one per tab
                         recording layer's) from the atoms when the run wrote coordinates, else from grain-coordinates.txt plus
                         outline: [[x, y] ...] (Voronoi, approximate); component_atoms [component][grain]: atoms of each component
                         with the grain's ID; component_moments [component][grain]: atoms x moment (muB), the weights of the whole
-                        grain (runs of several components; component_moments only with grain:material-magnetisation)
+                        grain (runs of several components with coordinate files; the moment-weighted mean of the components is
+                        the viewer's "Whole grain" when no whole: series is stored)
    components           the magnetic components, the recording layer first (docs/how-it-works.md, section 3): [{name, types
                         (0-based materials), materials (names), height [min, max], core_shell, dir (their columns: top, cap,
                         cap2, ...), moments (muB per material), and with coordinates and several components: atoms, columns,
@@ -68,7 +69,10 @@ runs: [ {                 in run order (the order the runs started), one per tab
                         after the first); with a write analysis and several components: summary {categories, freezing,
                         freeze_lag_nm, T_lost_median, minM_median, correct, written, and after the first parallel {n, of},
                         delay_ps_median, delay_nm_median, delay_n}; after the first, analysis {grains: [...]}, as the run's}]
-   components_from      "--components" when the grouping was given on the command line
+   components_from      "--components" or "--components-from-groups" when the grouping was given that way
+   groups               [[materials, ...], ...] (0-based, by VAMPIRE statistics-group index) when the run asked for
+                        grain:group-magnetisation; each entry is the resolved group, from
+                        material[n]:statistic-group in the material file
                         (hamrvis 1.1 bundles have cap_types and cap {materials, atoms, columns, layers, z_nm} instead, and
                         grains.cap_atoms; the viewer reads them as a second component without a series of its own)
    grain_map            {nx, ny, pitch_nm, atom_pitch_nm, mixed_columns, from_run (if copied from another run)}
@@ -77,8 +81,11 @@ runs: [ {                 in run order (the order the runs started), one per tab
    source_files         {name: [bytes, mtime]} of input, output, grain.txt, dipole-field.txt
    grain_series         {frames, lead: ["time", "temperature"], dtype: "f32" (if not int16), every: N (if thinned),
                          overview: {bins} (if grains_overview.i16 exists; frames f of bin b: b*frames//bins <= f < (b+1)*frames//bins),
-                         components: "apart" (each component alone, from grain:material-magnetisation) | "together"
-                         (grain:magnetisation, every component of the grain; runs of several components);
+                         components: "apart" (each component alone: its statistical group's own rows when it is exactly
+                         one group, else its materials from grain:material-magnetisation) | "together"
+                         (grain:magnetisation, every component of the grain; runs of several components),
+                         whole: grains_whole.i16 (when apart, grouped runs: the run's recorded grain:magnetisation kept
+                         as its own series; the viewer's "Whole grain");
                          hamrvis 1.1: cap: "left out" | "included"}
    snapshots            {grid: {pitch_nm, pitch_z_nm, z0_nm, nx, ny, nz, vx, vy}, volume, frames: [{index, time}],
                          skipped: [indices], dtype: "i16" | "f32" (if not int8), components: ["top", "cap", ...] (each

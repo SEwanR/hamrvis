@@ -224,7 +224,8 @@ layers, and the core and shell of a core–shell grain, stay apart. A component 
 (FePt1, FePt2, FePt3: "FePt"), or their names joined with "+" when they share none; two components of one name (one
 alloy in two layers) get their heights added. The material element (`material-element`) is only for drawing and is not
 used. Components are ordered by height (then core-shell size): the first, the lowest, is the **recording layer**, whose
-grains are scored against the bits. `--components NAME=1,2,3 ...` replaces the grouping (material numbers as in the
+grains are scored against the bits. `--components NAME=1,2,3 ...` and `--components-from-groups` (the material
+file's statistic-group, the real materials) replace the grouping (material numbers as in the
 material file, the recording layer first); every magnetic material must be in exactly one. Non-magnetic materials are
 never in a component. A film whose magnetic materials share one height range has one component and nothing below
 applies.
@@ -253,6 +254,12 @@ is their moment-weighted mean again, `Σ_c W_g,c m_g,c / Σ_c W_g,c` with `W_g,c
 gives `grain:magnetisation` back (within the int16 steps). Without that block (or without coordinate files to count the
 atoms) the series stays `grain:magnetisation`, which holds every component, and a note says so; the components are
 still found and drawn from the coordinates.
+
+With `--components-from-groups` a component shown from its statistical group's own rows has no such moment-weighted
+whole (the group's length is normalised by the group's own saturation), so the run's recorded `grain:magnetisation`
+is kept in its own series (`grains_whole.i16`, `grain_series.whole`) — VAMPIRE's whole grain, without coordinate
+files. The viewer offers it as "Whole grain" (the recorded series before the moment-weighted mean, when both are
+available).
 
 Each component with its own series has its own write analysis, made as the recording layer's (decision, erased,
 undecided, and a freezing temperature from its own grains), scored against the bits at the recording layer's lag: the

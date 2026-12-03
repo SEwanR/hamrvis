@@ -44,6 +44,7 @@ def _opts(a):
     return dict(precision=a.precision, grain_precision=a.grain_precision, grain_every=a.grain_every,
                 snapshots=not a.no_snapshots, top_max=a.top_max, layer_max=a.layer_max, thresholds=th,
                 every=a.every, volume=not a.no_volume, workers=a.workers, components=a.components,
+                components_from_groups=getattr(a, "components_from_groups", False),
                 mem=a.mem * 1e9 if a.mem else None)
 
 
@@ -67,6 +68,12 @@ def main():
     r = sub.add_parser("reduce", help="reduce VAMPIRE runs (run directories or a folder of them) to a viewer bundle, one tab per run")
     _run_args(r)
     r.add_argument("-o", "--out", required=True, help="bundle directory to write")
+    r.add_argument("--components-from-groups", action="store_true",
+                   help="the components from the material file's statistic-group numbers: materials that share a "
+                        "number (material[n]:statistic-group) form one component, named by their common stem, so a "
+                        "real material spanning several VAMPIRE sublattices (e.g. FePt = 1,2,3) is one component "
+                        "(cannot be combined with --components; per-component grain series and curves use the run's "
+                        "grain:group-magnetisation / output:group-magnetisation when asked for)")
     r.add_argument("--layer-factor", type=int, help="per-layer cell size in atomic sites (1 = every atom; default 2, "
                                                      "more for large systems)")
     r.add_argument("--freezing-temperature", type=float, metavar="K",

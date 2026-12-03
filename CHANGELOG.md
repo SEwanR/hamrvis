@@ -86,6 +86,22 @@ Added:
   the bits (the whole padding shifts each track's grid: the first bit's left edge is the system origin + padding-x),
   carried in the standard head model's new `bit_x0` (0 for VAMPIRE, so nothing there changes); the recorded writer
   turn-on sits at the bit origin within one trajectory row step and is head-checked against it.
+- `hamrvis reduce --components-from-groups`: the components are the material file's statistic-groups, the real
+  materials (e.g. FePt = materials 1–3): materials sharing a `material[n]:statistic-group` number form a component,
+  a material without a number its own (as in the run log's *Statistics group* table), named by their common stem,
+  lowest first. A component whose materials are exactly one statistical group keeps that group's own recorded rows
+  (`grain:group-magnetisation` in grain.txt; no coordinate files needed) and its curve the run's
+  `output:group-magnetisation` (`grp<k>M_norm_*`) columns; other components keep the moment-weighted material rows.
+  The manifest gains `groups` (the resolved groups, 0-based materials, by group index) and
+  `components_from: "--components-from-groups"`; `hamrvis verify` checks the group rows with the independent reader.
+  Cannot be combined with `--components`. A group run can show each component **and** the whole grain: the run's
+  recorded `grain:magnetisation` is kept in its own series (`grains_whole.i16`, the viewer's "Whole grain"), as VAMPIRE
+  recorded it — no coordinate files needed. (Without groups, the viewer builds "Whole grain" as the components'
+  moment-weighted mean from the coordinate files, `component_moments`.)
+- The grain inspector's |m| and M<sub>z</sub> history has a **show the other components** toggle: with a component (or
+  the whole grain) selected, each *other* component's |m| and M<sub>z</sub> is drawn as an extra line in its own
+  colour, so e.g. selecting Top still shows the Whole grain and FePt. Needs the components' grain series held whole
+  (not a long block series).
 
 Changed:
 

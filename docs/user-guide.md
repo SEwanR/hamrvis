@@ -605,7 +605,8 @@ Nothing is tied to one run. The reducer reads everything from the run's own file
 - several magnetic materials: grouped into components, the materials with the same `minimum-height`,
   `maximum-height` and `core-shell-size` (so FePt1, FePt2, FePt3 of one layer are one component, "FePt"; a cap, a
   soft layer, a core and its shell are each one), named by their common stem; the lowest is the recording layer, scored
-  against the bits; `--components NAME=1,2,3 ...` (material numbers, the recording layer first) groups them yourself.
+  against the bits; `--components NAME=1,2,3 ...` (material numbers, the recording layer first) groups them yourself;
+  `--components-from-groups` groups them by `material[n]:statistic-group` in the material file instead, so the components are the real materials (e.g. FePt = materials 1,2,3) as named in the run log's *Statistics group* table. Such a reduced run can show **each component and the whole grain** in the component selector — the whole grain is the run's recorded `grain:magnetisation`.
   The grain map, outlines, centres and atom counts are the recording layer's; each component has its own atom
   columns, its place in the layer views and the x–z section, and with `grain:material-magnetisation` its own grain
   series and write analysis (freezing temperature, where it lost its order, lowest \|m\|, whether it ends parallel to
@@ -697,6 +698,7 @@ warnings are printed in the log and the run goes on; notes are stored in the bun
 | note `no grain-coordinates.txt` | Not a granular system: atom views only |
 | note `the grain magnetisation of grain.txt holds every component of each grain (...)` | Add `grain:material-magnetisation` (and keep the coordinate files) to see each component alone, with its own analysis |
 | `--components ...: each magnetic material (...) must be in exactly one component` and similar | `--components` lists every magnetic material once, as `NAME=1,2,3` with the material numbers of the material file |
+| `--components-from-groups: ... gives no material[n]:statistic-group ...` | number the real materials in the material file (`material[n]:statistic-group`); materials sharing a number form a component, and each component's grain series uses the run's group rows when it is exactly one group |
 | note `grain.txt has no time column: frame times assumed from grain:output-rate` | Add `grain:real-time` for exact times |
 | `head model differs from VAMPIRE's record: ...` | hamrvis's head model does not match VAMPIRE's head positions or `B_applied`: report it, with the run's input |
 | note `bits written per track (w of n) taken from VAMPIRE's bit loop, as the log has no whole track` | The log stopped before a track ended; the count follows VAMPIRE's code |
