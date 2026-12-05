@@ -20,16 +20,19 @@ const { chromium } = require("playwright");
       const w = c.clientWidth, h = r.height, V = T.filmScale(w, h);
       return { x0: S.win.x0, x1: S.win.x1, y0: V.y0, y1: V.y1, sx: V.sx, sy: V.sy, w, h, left: r.left + c.clientLeft, top: r.top,
                ysec: S.ysec, sel: S.sel, dspan: S.dspan, L: T.D[S.stage].e.size_nm, mini: !document.getElementById("overview").hidden,
-               hint: !!document.getElementById("nav-hint"), fitShown: !document.getElementById("zoom-fit").hidden,
+               fitShown: !document.getElementById("zoom-fit").hidden,
                help: getComputedStyle(document.getElementById("navhelp-pop")).display !== "none" };
     }); };
     // film point under a screen point, and the screen point of a film point
     const film = (v, X, Y) => [v.x0 + (X - v.left) / v.sx, v.y0 + (v.h - (Y - v.top)) / v.sy];
     const steps = [], rec = async (step, extra = {}) => { await settle(); steps.push({ step, ...(await view()), ...extra }); };
-    await page.evaluate(() => { try { localStorage.removeItem("hamrvis-nav-hint-seen"); } catch (e) { /* none */ } });
     await rec("open");
-    // the ? beside the film lane's title shows the controls while hovered
+    // the ? beside the film lane's title is the only help: the film carries no hint, the controls show on hover
     await page.hover(".navhelp-btn"); await rec("help-hover");
+    await page.mouse.move(5, 5);
+    await page.click(".navhelp-btn"); await rec("help-click");   // a press pins the controls open
+    await page.click(".navhelp-btn"); await page.mouse.move(5, 5);   // a second press unpins them (hover keeps them up on the button)
+    await rec("help-click-close");
 
     // wheel zoom about a point: the film point under the pointer stays there
     let v = await view();

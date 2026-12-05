@@ -1690,6 +1690,27 @@ def jitter_stage(out, manifest, lag="measured", pixel=None):
     _write_manifest(out, manifest)
 
 
+def study_stage(out, manifest):
+    """The cross-write study (hamrvis/study.py): for each component film (whole grain, each component with its
+    own grain series), the mean of the bundle's compatible HAMR writes' final films, stored under the
+    top-level "study_film" key as `hamrvis study` would. A failure is noted, not raised: the bundle is
+    complete without it, and `hamrvis study` can be run on it later."""
+    from . import study
+    A = study.study_writes(manifest)
+    if not A:
+        return
+    try:
+        f = study.film(out, A)
+    except Exception as error:                   # noqa: BLE001  (the bundle stands without it)
+        log(f"  WARNING: study film not computed: {type(error).__name__}: {error}")
+        return
+    if f:
+        manifest["study_film"] = f
+        _write_manifest(out, manifest)
+        log(f"study: the {f['n']} writes' final film averaged per component "
+            + "(" + ", ".join(p["label"] for p in f["parts"]) + ")")
+
+
 def share_grain_map(out, manifest):
     """Runs without coordinate output (e.g. a read that wrote no config) take the grain map and centres of the
     nearest run of the same structure (same size and grains); only then fall back to the approximate Voronoi
@@ -1807,7 +1828,7 @@ def reduce(paths, out, volume=True, every=1, freezing_T=None, workers=None, name
     dirs = [os.path.abspath(d) for r in runs for d in r.dirs]
     # anything that changes the bundle; the same request again carries on from where an interrupted reduce stopped
     request = dict(version=FORMAT_VERSION, hamrvis_version=__version__, dirs=dirs, every=every, volume=volume, freezing_T=freezing_T, name=name, layer_factor=layer_factor,
-                   opts={k: v for k, v in opts.items() if k not in ("workers", "mem", "jitter", "jitter_lag")},
+                   opts={k: v for k, v in opts.items() if k not in ("workers", "mem", "jitter", "jitter_lag", "study")},
                    inputs=[[os.path.getsize(f), int(os.path.getmtime(f))] for f in
                            (os.path.join(d, vp.input_name(d)) for d in dirs)])
     resuming = _prepare_out(out, request)
@@ -1910,6 +1931,8 @@ def reduce(paths, out, volume=True, every=1, freezing_T=None, workers=None, name
     share_grain_map(out, manifest)
     if opts.get("jitter", True):
         jitter_stage(out, manifest, opts.get("jitter_lag", "measured"))
+    if opts.get("study", True):
+        study_stage(out, manifest)
     shutil.rmtree(os.path.join(out, WORK))
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
     log(f"bundle {out}: {size / 1e6:.1f} MB")

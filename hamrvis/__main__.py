@@ -1,4 +1,4 @@
-"""hamrvis command line: python3 -m hamrvis {inspect,reduce,verify,jitter,view,export} ...  (see README.md)"""
+"""hamrvis command line: python3 -m hamrvis {inspect,reduce,verify,jitter,study,view,export} ...  (see README.md)"""
 import argparse
 
 from . import __version__
@@ -84,6 +84,9 @@ def main():
     r.add_argument("--jitter-lag", default="measured", metavar="measured|tf|NM",
                    help="freeze lag for the jitter results: measured (default: the isotherm the transitions lie on), "
                         "tf (from T_f) or a lag in nm")
+    r.add_argument("--no-study", action="store_true", help="skip the cross-write study average: the mean of the "
+                                                            "compatible HAMR writes' final films, per component (the Average tab's shared film); "
+                                                            "hamrvis study can add it later")
     r.add_argument("--pixel", type=float, metavar="NM",
                    help="pixel-mesh pitch (nm) a granular (MARS/LLB) run is read on: its per-window analysis and "
                         "its re-analyses (default 0.5; ignored for VAMPIRE runs)")
@@ -102,6 +105,12 @@ def main():
                                       "(reads the bundle only; stores the result in it, shown by the viewer)")
     from . import jitter
     jitter.add_arguments(j)
+    st = sub.add_parser("study", help="the cross-write study average of a bundle's compatible HAMR writes: the "
+                                       "mean of their final films, per component (whole grain, each material), for "
+                                       "the viewer's Average tab (reads the bundle only; reduce makes it, this "
+                                       "command adds it to a bundle reduced without it)")
+    from . import study
+    study.add_arguments(st)
     v = sub.add_parser("view", help="serve the viewer for a bundle and open it in the browser")
     v.add_argument("bundle", help="bundle directory made by 'reduce'")
     v.add_argument("-p", "--port", type=int, default=8737)
@@ -134,7 +143,7 @@ def main():
                         jitter_lag=_jitter_lag(a.jitter_lag), pixel=a.pixel)
             llb.reduce(a.runs, a.out, name=a.name, opts=opts)
         else:
-            opts.update(jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag))
+            opts.update(jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag), study=not a.no_study)
             red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, freezing_T=a.freezing_temperature,
                        workers=a.workers, name=a.name, layer_factor=a.layer_factor, order=a.order, opts=opts)
     elif a.cmd == "verify":
@@ -143,6 +152,8 @@ def main():
         raise SystemExit(check.verify(a.bundle, a.run, a.every, a.json))
     elif a.cmd == "jitter":
         raise SystemExit(jitter.main(a))
+    elif a.cmd == "study":
+        raise SystemExit(study.main(a))
     elif a.cmd == "export":
         from . import export
         export.export(a.bundle, a.out, a.grain_step, a.snap_step, not a.no_volume, a.limit_mb, a.artifact)

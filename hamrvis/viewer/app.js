@@ -649,9 +649,10 @@ function pixImage(nx, ny, colour) {
 
 // The part of an nx x ny grid inside the x window and between ylo and yhi (nm along gy), at no more than twice the
 // screen resolution: canvases stay within the browser's limits on any film. gx, gy: pixel geometry (aGeo, cGeo).
-function gridImage(nx, ny, colour, gx, gy, ylo, yhi, w, h) {
+// win: the x window, S.win unless the caller (the study film) draws outside one.
+function gridImage(nx, ny, colour, gx, gy, ylo, yhi, w, h, win = S.win) {
   const r = dpr();
-  const ix0 = Math.max(0, Math.min(nx - 1, pixOf(gx, S.win.x0))), ix1 = Math.max(ix0 + 1, Math.min(nx, Math.ceil((S.win.x1 - gx.o) / gx.p)));
+  const ix0 = Math.max(0, Math.min(nx - 1, pixOf(gx, win.x0))), ix1 = Math.max(ix0 + 1, Math.min(nx, Math.ceil((win.x1 - gx.o) / gx.p)));
   const iy0 = Math.max(0, Math.min(ny - 1, pixOf(gy, ylo))), iy1 = Math.max(iy0 + 1, Math.min(ny, Math.ceil((yhi - gy.o) / gy.p)));
   const stepx = Math.max(1, Math.floor((ix1 - ix0) / (2 * w * r))), stepy = Math.max(1, Math.floor((iy1 - iy0) / (2 * h * r)));
   const cw = Math.ceil((ix1 - ix0) / stepx), ch = Math.ceil((iy1 - iy0) / stepy);
@@ -676,10 +677,11 @@ function cached(owner, key, make) {
   return owner._ci;
 }
 const viewKey = (V, w, h) => [S.win.x0, S.win.x1, V.y0, V.y1, w, h, dpr(), document.documentElement.dataset.theme || ""].join();
-// draw a gridImage: x from the window, y from the lane's screen positions of its rows
-function putImage(ctx, im, w, yTop, yBot, smooth = false) {
+// draw a gridImage: x from the window, y from the lane's screen positions of its rows. xAt: the nm-to-pixel
+// map for im.x0/x1, the run's window unless the caller (the study film) places its own.
+function putImage(ctx, im, w, yTop, yBot, smooth = false, xAt = X) {
   ctx.imageSmoothingEnabled = smooth;
-  ctx.drawImage(im.c, X(im.x0, w), yTop, X(im.x1, w) - X(im.x0, w), yBot - yTop);
+  ctx.drawImage(im.c, xAt(im.x0, w), yTop, xAt(im.x1, w) - xAt(im.x0, w), yBot - yTop);
 }
 
 // ------------------------------------------------------------------------------------------------ film window
@@ -747,7 +749,7 @@ function filmImage(V, nx, ny, colour, w, h, smooth, gx, gy = gx) {
   im.top = V.py(im.y1); im.bot = V.py(im.y0); im.smooth = smooth;
   return im;
 }
-const putFilm = (ctx, im, w) => putImage(ctx, im, w, im.top, im.bot, im.smooth);
+const putFilm = (ctx, im, w, xAt) => putImage(ctx, im, w, im.top, im.bot, im.smooth, xAt);
 // lane background, then the film's own area (film coordinates 0..Lx, 0..Ly) in colour col
 function filmGround(ctx, V, w, h, col) {
   ctx.fillStyle = css("--lane"); ctx.fillRect(0, 0, w, h);
@@ -829,7 +831,7 @@ const XI = (px, w) => px / w * span() + S.win.x0;
 function filmLane(title) {
   return {
     id: "map", group: "top", title,
-    head: () => `<span class="navhelp"><button type="button" class="navhelp-btn" aria-label="How to move about the film" aria-describedby="navhelp-pop">?</button>` +
+    head: () => `<span class="navhelp"><button type="button" class="navhelp-btn" aria-label="How to move about the film" aria-describedby="navhelp-pop" aria-expanded="false">?</button>` +
       `<span class="navhelp-pop" id="navhelp-pop" role="tooltip"><b>Moving about the film</b>${NAV_HELP.map(([k, v]) => `<kbd>${k}</kbd><span>${v}</span>`).join("")}</span></span>`,
     height: filmH, scroll: true,
     draw: drawFilm,
@@ -1212,18 +1214,8 @@ function bitsLane() {
         for (let b = 0; b < p.bits_per_track; b++) {
           const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), x0 = X(x0t + b * p.BL - lag, w), x1 = X(x0t + (b + 1) * p.BL - lag, w);
           if (x1 < 0 || x0 > w) continue;
-          ctx.fillStyle = want ? rgb(LUT.m, idxDiv(want * .45)) : css("--rule"); ctx.fillRect(x0 + .5, y0 + 2, x1 - x0 - 1, 18);
-          const gs = bitGrains(d, t, b), ok = gs.filter(g => okAt(d, f, d.an[g], g)).length;
-          if (gs.length && written(d, f, gs)) {
-            const fw = (x1 - x0 - 1) * ok / gs.length;
-            ctx.fillStyle = css("--ok"); ctx.fillRect(x0 + .5, y0 + 24, fw, 4);
-            ctx.fillStyle = css("--bad"); ctx.fillRect(x0 + .5 + fw, y0 + 24, x1 - x0 - 1 - fw, 4);
-            if (x1 - x0 > 26) { ctx.fillStyle = css("--muted"); ctx.fillText(`${ok}/${gs.length}`, (x0 + x1) / 2, y0 + 35); }
-          } else if (gs.length) {
-            ctx.fillStyle = css("--rule"); ctx.fillRect(x0 + .5, y0 + 24, x1 - x0 - 1, 4);
-            if (x1 - x0 > 26) { ctx.globalAlpha = .45; ctx.fillStyle = css("--muted"); ctx.fillText(`${ok}/${gs.length}`, (x0 + x1) / 2, y0 + 35); ctx.globalAlpha = 1; }
-          }
-          if (x1 - x0 > 9) { ctx.fillStyle = css("--ink"); ctx.fillText(want > 0 ? "↑" : want < 0 ? "↓" : "0", (x0 + x1) / 2, y0 + 11); }
+          const gs = bitGrains(d, t, b), ok = gs.filter(g => okAt(d, f, d.an[g], g)).length, wr = gs.length && written(d, f, gs);
+          drawBit(ctx, y0, want, x0, x1, () => gs.length ? (wr ? ok / gs.length : -1) : null, (x1 - x0) > 26 && gs.length ? `${ok}/${gs.length}` : null, wr ? 1 : .45);
         }
         if (bt && bt[0] === t) { ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2; ctx.strokeRect(X(x0t + bt[1] * p.BL - lag, w) + 1, y0 + 1, X(p.BL, w) - 2, 20); }
         if (p.n_tracks > 1) {
@@ -1463,7 +1455,7 @@ function buildLanes() {
       if (!drag) return;
       const dx = ev.clientX - drag.cx, dy = ev.clientY - drag.cy;
       if (!drag.moved && Math.hypot(dx, dy) < 3) return;          // a click, not yet a drag
-      drag.moved = L.dragged = true; S.follow = false; hideNavHint();
+      drag.moved = L.dragged = true; S.follow = false;
       if (drag.mode === "pan") {
         const k = span() / drag.w;
         setWindow(drag.x0 - dx * k, drag.x0 - dx * k + span());
@@ -1491,7 +1483,7 @@ function buildLanes() {
     L.canvas.addEventListener("wheel", ev => {
       const [px, , w] = pos(ev), unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;   // lines or pages: in pixels
       const dX = ev.deltaX * unit, dY = ev.deltaY * unit;
-      ev.preventDefault(); S.follow = false; hideNavHint();
+      ev.preventDefault(); S.follow = false;
       if (!ev.ctrlKey && Math.abs(dX) > Math.abs(dY)) { setWindow(S.win.x0 + dX * span() / w, S.win.x1 + dX * span() / w); return; }   // sideways: pan
       const [x, y] = xy(ev);
       zoomAt(x, Math.exp(Math.max(-1, Math.min(1, dY * (ev.ctrlKey ? .01 : .002)))), L.scroll ? y : null);   // wheel, pinch, ctrl + wheel
@@ -1508,26 +1500,18 @@ function buildLanes() {
     if (L.click) L.canvas.addEventListener("click", ev => { if (L.dragged) { L.dragged = false; return; } const [x, y, h] = xy(ev); L.click(x, y, ev, h); });
   }
   $("lanes-bottom").hidden = !LANES.some(L => L.group === "bottom");
-  showNavHint();
+  const b = $("lane-map").querySelector(".navhelp-btn");                       // the film's help: only from the ? beside its title
+  if (b) b.onclick = () => navhelpOpen(b, b.getAttribute("aria-expanded") !== "true");
 }
-// how to move about the film: the ? beside the lane's title shows it on hover; it is also shown over the film until
-// the first zoom or pan (remembered by the browser)
+// how to move about the film, shown from the ? beside the film lane's title: on hover, or pinned open on a press
+// (press again, or click anywhere else, closes it); the film itself carries no instructions
 const NAV_HELP = [["scroll", "zoom about the pointer"], ["drag", "pan"], ["shift + drag", "zoom to a box"],
   ["double-click", "zoom in"], ["drag the dashed line", "move the section"], ["−  +", "zoom out, in"],
   ["⌂  or  0", "back to the opening view"], ["↔  or  F", "the whole film (when it is not the opening view)"]];
-const NAV_HINT = "hamrvis-nav-hint-seen";
-function showNavHint() {
-  let seen = false;
-  try { seen = localStorage.getItem(NAV_HINT) === "1"; } catch (err) { /* storage blocked: show it */ }
-  if (seen || $("nav-hint") || !$("lane-map")) return;
-  const n = document.createElement("div"); n.id = "nav-hint"; n.className = "nav-hint"; n.setAttribute("role", "note");
-  n.innerHTML = "Scroll to zoom · drag to pan · shift + drag to zoom to a box · double-click to zoom in · <b>⌂</b> resets the view · hover <b>?</b> beside Film to see this again";
-  $("lane-map").appendChild(n);
-}
-function hideNavHint() {
-  const n = $("nav-hint"); if (!n) return;
-  n.remove();
-  try { localStorage.setItem(NAV_HINT, "1"); } catch (err) { /* storage blocked: shown again next time */ }
+function navhelpOpen(btn, open) {
+  const n = btn.closest(".navhelp"); if (!n) return;
+  n.classList.toggle("open", open);
+  btn.setAttribute("aria-expanded", String(open));
 }
 function placeXhair(clientX) {
   for (const box of [$("lanes-top"), $("lanes-bottom")]) {
@@ -1549,7 +1533,7 @@ function laneError(L, ctx, w, h, err) {
   ctx.fillText(`This lane could not be drawn: ${err.message}`, 10, Math.min(20, h - 4));
   setNote(L.id, ["See the browser console for details"]);
 }
-function drawAll() {
+function drawAll() { if (S.stage === STU) return;
   const d = cur();
   if (!d) return;                                                  // no run loaded yet
   if (d.err) { $("data-error").hidden = false; $("data-error").textContent = `Part of the data could not be read: ${d.err}`; }
@@ -1569,11 +1553,16 @@ function drawAll() {
 }
 function drawAxis(id) {
   const c = $(id), { ctx, w, h } = fit(c, 20), n = span();
-  ctx.clearRect(0, 0, w, h); ctx.fillStyle = css("--muted"); ctx.strokeStyle = css("--rule"); ctx.font = `500 11px ${css("--font")}`;
-  const steps = n < Lx() - 1e-9 ? [.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000] : [5, 10, 20, 25, 50, 100, 200];
+  ctx.clearRect(0, 0, w, h); ctx.font = `500 11px ${css("--font")}`;
+  axisTicks(ctx, w, S.win.x0, S.win.x1, n);
+}
+// the x-axis ticks (the lanes' axis and the study film's axis draw them the same way): the widest film span is nFull
+function axisTicks(ctx, w, x0, x1, nFull) {
+  const n = x1 - x0;
+  const steps = n < nFull - 1e-9 ? [.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000] : [5, 10, 20, 25, 50, 100, 200];
   const step = steps.find(s => w / (n / s) > 44) || (n > 1e4 ? 2000 : 500);
-  ctx.textAlign = "center";
-  for (let i = Math.ceil(S.win.x0 / step); i * step <= S.win.x1 + 1e-9; i++) { const x = +(i * step).toFixed(3), px = X(x, w); ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, 4); ctx.stroke(); ctx.fillText(x, Math.min(Math.max(px, 8), w - 12), 14); }
+  ctx.fillStyle = css("--muted"); ctx.strokeStyle = css("--rule"); ctx.textAlign = "center";
+  for (let i = Math.ceil(x0 / step); i * step <= x1 + 1e-9; i++) { const x = +(i * step).toFixed(3), px = (x - x0) / n * w; ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, 4); ctx.stroke(); ctx.fillText(x, Math.min(Math.max(px, 8), w - 12), 14); }
 }
 function timeText(d, t) {
   if (d.e.monte_carlo) return `MC step ${Math.round(t / d.e.dt).toLocaleString()}`;
@@ -2940,6 +2929,393 @@ function drawReanalysis(loaded) {
     nfinite: sel.m.filter(v => v != null && isFinite(v)).length };
 }
 
+// ------------------------------------------------------------------------------------------------ study average (the "Average" tab)
+// A bundle of the same study writes (the same medium, different noise or medium seeds) can be looked at on the
+// whole: the Average tab shows the writes' profiles and transition positions averaged over the writes, plus the
+// per-write numbers. Only the bundle's stored results are read; docs/study-averaging.md says how each number is
+// built, so it can be checked and adjusted. The tab is absent unless at least two writes are compatible: the
+// same film (size, pixel pitch, bit length, track width, track count and bits per track).
+const STU = "average";
+function studyRun(e) {
+  if (!e || !e.hamr || !e.analysis) return false;
+  const j = Array.isArray(e.jitter) ? e.jitter : (e.jitter ? [e.jitter] : []);
+  return j.length > 0 && j.every(x => (x.profiles || []).length > 0);
+}
+function studySet() {                                            // the writes that can be averaged, or null
+  if (!S.M) return null;
+  const A = S.M.runs.filter(studyRun);
+  if (A.length < 2 || S.M.byId[STU]) return null;
+  const h0 = A[0].hamr, size0 = A[0].size_nm;                            // the film size is stored on the run, not in hamr
+  const same = (e, h) => JSON.stringify(e.size_nm) === JSON.stringify(size0) && h.BL === h0.BL && h.TW === h0.TW
+    && h.NPS === h0.NPS && h.n_tracks === h0.n_tracks && h.bits_per_track === h0.bits_per_track;
+  if (!A.slice(1).every(e => same(e, e.hamr))) return null;
+  const seq = h0.sequence;
+  return { A, h: h0, size: size0, sameSeq: A.every(e => JSON.stringify(e.hamr.sequence) === JSON.stringify(seq)) };
+}
+function studyBits(e) {                                          // the write's bits: sum of the windows' correct / addressed
+  const an = Array.isArray(e.analysis) ? e.analysis : [e.analysis];
+  let ok = 0, n = 0;
+  for (const b of an) { const s = (b || {}).summary || {}; ok += s.correct || 0; n += s.written || 0; }
+  return { ok, n };
+}
+const jyE = (e, t) => {                                          // the run's stored jitter of write window t
+  const j = Array.isArray(e.jitter) ? e.jitter : [e.jitter];
+  const wt = Array.isArray(e.analysis) ? (e.analysis[t] || {}).track : null;   // the window block's own track picks it out
+  if (wt != null) { const k = j.find(x => x.track === wt); if (k) return k; }
+  return j.find(x => x.track === t) || j[0];
+};
+const meanStd = xs => {
+  const n = xs.length;
+  if (!n) return [null, null];
+  const m = xs.reduce((s, v) => s + v, 0) / n;
+  return [m, n > 1 ? Math.sqrt(xs.reduce((s, v) => s + (v - m) * (v - m), 0) / (n - 1)) : null];
+};
+function studyTrackData(st, t) {                                 // the track's profiles and transitions, across the writes
+  const { A } = st;
+  const pro = A.map(e => (jyE(e, t).profiles || []).find(P => P.track === t));
+  if (pro.some(p => !p)) return null;
+  const base = pro.reduce((a, b) => (b.m.length > a.m.length ? b : a));
+  const x0 = base.x0, dx = base.dx, n = base.m.length;
+  const at = (pf, x) => {                                        // linear in the profile's own columns
+    const u = (x - pf.x0) / pf.dx, lo = Math.floor(u);
+    if (lo < 0 || lo >= pf.m.length - 1 || pf.m[lo] == null || pf.m[lo + 1] == null) return null;
+    const f = u - lo; return pf.m[lo] * (1 - f) + pf.m[lo + 1] * f;
+  };
+  const cols = pro.map(pf => pf.x0 === x0 && pf.dx === dx && pf.m.length === n
+    ? pf.m.slice() : Array.from({ length: n }, (_, i) => at(pf, x0 + i * dx)));
+  const mean = [], err = [];
+  for (let i = 0; i < n; i++) {
+    const vs = cols.map(c => c[i]).filter(v => v != null && isFinite(v));
+    if (!vs.length) { mean.push(null); err.push(null); continue; }
+    const m = vs.reduce((s, v) => s + v, 0) / vs.length;
+    mean.push(m);
+    err.push(vs.length > 1 ? Math.sqrt(vs.reduce((s, v) => s + (v - m) * (v - m), 0) / (vs.length - 1)) / Math.sqrt(vs.length) : null);
+  }
+  const bits = new Map();                                          // per bit, one slot per write: a write that missed a shift keeps the others in place
+  A.forEach((e, ri) => {
+    for (const tr of (jyE(e, t).transitions || [])) {
+      if (tr.track != null && tr.track !== t) continue;
+      let g = bits.get(tr.bit);
+      if (!g) g = bits.set(tr.bit, { dir: tr.direction, det: new Array(A.length).fill(null), int: [] }).get(tr.bit);
+      if (tr.x_intended != null) g.int.push(tr.x_intended);
+      if (g.det[ri] == null && tr.x_detected != null && isFinite(tr.x_detected) && !tr.left_out) g.det[ri] = tr.x_detected;
+    }
+  });
+  const perBit = [...bits.entries()].sort((a, b) => a[0] - b[0]).map(([b, g]) => {
+    const vals = g.det.filter(v => v != null);
+    const [m, s] = meanStd(vals), mi = g.int.length ? g.int.reduce((x, v) => x + v, 0) / g.int.length : null;
+    return { bit: b, dir: g.dir, det: g.det, n: vals.length, mean: m, sd: s, intended: mi };
+  });
+  return { base, mean, err, perBit };
+}
+function drawStudyCharts(st, dataByTrack) {
+  const host = $("anal-profs");
+  if (!host) return;
+  for (const svgEl of host.querySelectorAll("svg[data-t]")) {
+    const t = +svgEl.dataset.t, d = dataByTrack.get(t);
+    if (!d) { svgEl.innerHTML = ""; continue; }
+    const { A, h } = st, { base, mean, err, perBit } = d;
+    const chart = svgChart(svgEl, 260, 920);
+    const margin = { left: 48, right: 12, top: 56, bottom: 46 };
+    const x1 = base.x0 + (base.m.length - 1) * base.dx;
+    const to = profileAxes(chart, margin, base.x0, x1, "film x (nm)");   // the per-run names go in the legend over the plot
+    const L = margin.left;
+    const [lag] = meanStd(A.map(e => jyE(e, t).lag_nm));   // the written bit cells at the mean lag, as a spatial reference
+    const uz = h.field_uz || 1, seq = h.sequence;
+    const cellY = chart.h - margin.bottom - 8;
+    if (lag != null && seq) for (let b = 0; b < h.bits_per_track; b++) {
+      const s = Math.sign(((seq[t * h.bits_per_track + b]) || 0) * uz);
+      if (!s) continue;
+      const a0 = Math.max(base.x0, bitOrigin(h) - lag + b * h.BL), a1 = Math.min(x1, bitOrigin(h) - lag + (b + 1) * h.BL);
+      if (a1 <= a0) continue;
+      chart.add("rect", { x: to.toX(a0), y: cellY, width: Math.max(0.5, to.toX(a1) - to.toX(a0) - 0.6), height: 4,
+        fill: s > 0 ? css("--ok") : css("--bad"), "fill-opacity": .85 });
+    }
+    A.forEach((e, i) => {                                          // each write's own profile, in its colour
+      const pf = (jyE(e, t).profiles || []).find(P => P.track === t);
+      const p2 = pf.m.map((v, k) => [pf.x0 + k * pf.dx, v]);
+      chart.add("path", { d: svgPath(p2, to.toX, to.toY), fill: "none", stroke: MAT_COLOURS[i % MAT_COLOURS.length],
+        "stroke-width": 1, "stroke-opacity": .45 });
+    });
+    let dPath = "", pen = false;                                   // the band: the mean ± its 1σ
+    mean.forEach((v, i) => {
+      if (v == null || err[i] == null) { pen = false; return; }
+      dPath += (pen ? "L" : "M") + to.toX(base.x0 + i * base.dx).toFixed(1) + " " + to.toY(v + err[i]).toFixed(1); pen = true;
+    });
+    for (let i = mean.length - 1; i >= 0; i--) {
+      if (mean[i] == null || err[i] == null) { pen = false; continue; }
+      dPath += "L" + to.toX(base.x0 + i * base.dx).toFixed(1) + " " + to.toY(mean[i] - err[i]).toFixed(1);
+    }
+    if (dPath) chart.add("path", { d: dPath, fill: css("--focus"), "fill-opacity": .1, stroke: "none" });
+    chart.add("path", { d: svgPath(mean.map((v, i) => [base.x0 + i * base.dx, v]), to.toX, to.toY), fill: "none",
+      stroke: css("--ink"), "stroke-width": 1.6 });
+    // the transitions: each write's detected position (its colour), the cross-write mean (the bar), ± its 1σ over it
+    const topY = margin.top - 6;
+    for (const g of perBit) {
+      if (g.mean == null) continue;
+      chart.add("line", { x1: to.toX(g.mean), x2: to.toX(g.mean), y1: topY - 12, y2: topY - 2, stroke: css("--ink"), "stroke-width": 2.5 });
+      if (g.sd != null) chart.add("line", { x1: to.toX(g.mean - g.sd), x2: to.toX(g.mean + g.sd), y1: topY - 12, y2: topY - 12,
+        stroke: css("--ink"), "stroke-width": 1 });
+      g.det.forEach((v, i) => { if (v == null) return;
+        chart.add("circle", { cx: to.toX(v), cy: topY - 18, r: 2.1, fill: MAT_COLOURS[i % MAT_COLOURS.length], "fill-opacity": .75 }); });
+      if (g.intended != null) chart.add("line", { x1: to.toX(g.intended), x2: to.toX(g.intended), y1: topY - 2, y2: topY + 9,
+        stroke: css("--muted"), "stroke-width": 1, "stroke-dasharray": "2 2" });
+    }
+    const legend = chart.add("text", { x: L, y: 12, fill: css("--muted"), "font-size": 10.5 });
+    A.forEach((e, i) => {
+      const tx = document.createElementNS(SVG_NS, "tspan");
+      tx.setAttribute("fill", MAT_COLOURS[i % MAT_COLOURS.length]);
+      tx.textContent = `${i ? "  " : ""}${e.id} `;
+      legend.appendChild(tx);
+    });
+  }
+}
+function renderStudy() {
+  showStudyView(true);
+  const sec = $("analysis");
+  $("details").hidden = true;
+  const st = studySet();
+  if (!st) {
+    sec.hidden = false;
+    sec.innerHTML = `<h2>Average</h2><p class="note">Needs at least two compatible HAMR writes in the bundle (same\n      film: size, pixel pitch, bit length, track width, track count and bits per track; each with its own write\n      analysis and stored jitter): the Average tab averages their profiles and transition positions across the writes.</p>`;
+    return;
+  }
+  const { A, h, size, sameSeq } = st, ns = A.length;
+  const stat = (b, l) => `<div class="stat"><b>${b}</b><span>${l}</span></div>`;
+  const dataByTrack = new Map();
+  for (let t = 0; t < h.n_tracks; t++) { const d = studyTrackData(st, t); if (d) dataByTrack.set(t, d); }
+  let sw = 0, dof = 0;                                            // the pooled cross-write transition scatter
+  for (const d of dataByTrack.values()) for (const g of d.perBit) {
+    if (g.sd == null) continue;
+    sw += (g.n - 1) * g.sd * g.sd; dof += g.n - 1;
+  }
+  const pooledSd = dof > 1 ? Math.sqrt(sw / dof) : null;
+  const ms = (xs, d = 2) => { const [m, sd] = meanStd(xs);
+    return m == null ? "–" : `${fmt(m, d)}${sd != null ? ` ± ${fmt(sd, d)}` : ""}`; };
+  const jitterPer = A.map(e => (jyE(e, 0).summary || {}).jitter_nm).filter(v => v != null);
+  const tf = A.map(e => jyE(e, 0).T_f).filter(v => v != null);
+  const lag = A.map(e => jyE(e, 0).lag_nm).filter(v => v != null);
+  const lagM = meanStd(lag)[0];
+  const det = A.map(e => (jyE(e, 0).summary || {}).detected ?? 0);
+  const detAll = A.map(e => (jyE(e, 0).summary || {}).transitions ?? 0);
+  const bits = A.map(studyBits);
+  const stats = [];
+  stats.push(stat(pooledSd != null ? `${fmt(pooledSd, 2)} nm` : "–",
+    `cross-${ns === 2 ? "write's" : "writes'"} transition scatter: one transition's position over the ${ns} writes, pooled\n      over all the transitions they found (each weighted by its degrees of freedom)`));
+  stats.push(stat(`${ms(jitterPer)} nm`, `within-write jitter, mean (each write's own σ of its transition positions about their mean)`));
+  stats.push(stat(tf.length ? `${ms(tf, 0)} K` : "–", "freezing T<sub>f</sub>, mean (each write's on-track median decision temperature)"));
+  stats.push(stat(`${ms(lag)} nm`, "freeze lag, mean (each write's own: measured or from its T<sub>f</sub>)"));
+  stats.push(stat(detAll[0] ? `${Math.min(...det)}–${Math.max(...det)} / ${detAll[0]}` : "–",
+    "transitions found (min–max over the writes; each write's detector, on its own profile)"));
+  const row = A.map((e, i) => {
+    const j = jyE(e, 0), s = j.summary || {}, b = bits[i];
+    return `<tr><td><a href="#${e.id}">${e.id}</a> <span style="color:${MAT_COLOURS[i % MAT_COLOURS.length]}">●</span></td>
+      <td class="num">${fmt(s.jitter_nm, 2)}</td><td class="num">${s.offset_nm != null ? fmt(s.offset_nm, 2) : "–"}</td>
+      <td class="num">${s.detected ?? "–"} / ${s.transitions ?? "–"}</td>
+      <td class="num">${j.T_f != null ? fmt(j.T_f, 0) : "–"}</td>
+      <td class="num">${fmt(j.lag_nm, 2)}</td>
+      <td class="num">${b.n ? `${b.ok} / ${b.n}` : "–"}</td></tr>`;
+  }).join("\n");
+  const [jIt] = meanStd(jitterPer);
+  const rowsMean = `<tr><td style="color:var(--muted)">mean over the ${ns} writes</td><td class="num">${jIt != null ? fmt(jIt, 2) : "–"}</td><td class="num">–</td>
+    <td class="num">${det.length ? Math.round(det.reduce((s, v) => s + v, 0) / det.length) : "–"} / ${detAll[0] || "–"}</td>
+    <td class="num">${meanStd(tf)[0] != null ? fmt(meanStd(tf)[0], 0) : "–"}</td>
+    <td class="num">${meanStd(lag)[0] != null ? fmt(meanStd(lag)[0], 2) : "–"}</td>
+    <td class="num">${bits.reduce((s, b) => s + b.ok, 0)} / ${bits.reduce((s, b) => s + b.n, 0)}</td></tr>`;
+  const tracks = [...dataByTrack.keys()].sort((a, b) => a - b).map(t => `<div class="fig wide"><h3>Track ${t + 1}: profile and transitions, averaged over the ${ns} writes</h3>
+      <svg data-t="${t}" role="img" aria-label="Averaged down-track profile of track ${t + 1}"></svg>
+      <div class="figkey"><span><i class="line solid"></i>average over the writes (one thin line per write; the band, mean ± its 1σ)</span><span><i style="background:var(--ink)"></i>cross-write mean transition, ± its 1σ over it</span><span><i class="hollow"></i>each write's detected position</span><span><i class="line" style="border-top-style:dashed"></i>intended (average of each write's own)</span><span><i style="background:var(--ok)"></i>bit cell at the mean lag, written +</span><span><i style="background:var(--bad)"></i>written −</span></div>
+    </div>`).join("");
+  const tables = [...dataByTrack.entries()].sort((a, b) => a[0] - b[0]).map(([t, d]) => `
+    <div class="tablewrap" style="max-width:fit-content;margin-top:8px"><table>
+      <caption style="text-align:left;font-size:11.5px;color:var(--muted);margin-bottom:4px">track ${t + 1}: each transition's detected position (nm), per write; n: the writes that found it; σ: across those</caption>
+      <thead><tr><th>Transition</th>${A.map((e, i) => `<th class="num" style="color:${MAT_COLOURS[i % MAT_COLOURS.length]}">${e.id}</th>`).join("")}<th class="num">n</th><th class="num">mean</th><th class="num">σ (nm)</th></tr></thead>
+      <tbody>${d.perBit.map(g => {
+        const cell = A.map((_, i) => `<td class="num">${g.det[i] != null ? fmt(g.det[i], 1) : ""}</td>`).join("");
+        return `<tr><td class="num">b${g.bit} → b${g.bit + 1}${g.dir != null && g.dir < 0 ? " ↓" : ""}</td>${cell}<td class="num">${g.n}</td><td class="num">${g.mean != null ? fmt(g.mean, 1) : "–"}</td><td class="num">${g.sd != null ? fmt(g.sd, 2) : "–"}</td></tr>`;
+      }).join("\n")}</tbody>
+    </table></div>`).join("");
+  sec.hidden = false;
+  sec.innerHTML = `<h2>Average over the ${ns} writes${h.n_tracks > 1 ? ` · ${h.n_tracks} tracks` : ""}</h2>
+    ${S.M.study_film
+      ? `<div class="fig wide">
+         ${sameSeq ? `<div class="lane"><div class="lane-head">Bits</div><canvas id="study-bits" role="img" aria-label="The intended bits, and per bit the fraction of the writes that wrote it correctly"></canvas><div class="note" id="note-study-bits"></div></div>` : ""}
+         <div class="lane"><div class="lane-head">Film</div>
+         <canvas id="study-film" width="8" height="8" role="img" aria-label="The averaged film: the writes' final states"></canvas>
+         <div class="note" id="note-study-film"><span>the ${S.M.study_film.n} writes' final states, one film</span></div></div>
+         <div class="axis"><span class="zoom">x (nm)</span><canvas id="study-axis" aria-hidden="true"></canvas></div>
+         <div class="figkey"><span><i style="display:inline-block;vertical-align:middle;width:34px;height:10px;margin-right:5px;background:linear-gradient(90deg,var(--down),var(--mid),var(--up))"></i>mean m<sub>z</sub> over the ${S.M.study_film.n} writes, per pixel, of the shown component</span><span><i style="display:inline-block;vertical-align:middle;width:12px;height:10px;margin-right:5px;background:var(--void)"></i>no magnetic atom</span></div></div>`
+      : `<p class="note">The averaged <b>film</b> of these ${ns} writes isn't stored in this bundle: reduce makes it, or run <code>hamrvis study &lt;this bundle&gt;</code> to add it -- the mean of the writes' final films, per component, shown here in the single-run film's m<sub>z</sub> colour.</p>`}
+    <div class="stats">${stats.join("\n")}</div>
+    <div class="fig wide"><h3>The writes</h3><div class="tablewrap"><table>
+      <thead><tr><th>Write</th><th class="num">jitter (nm)</th><th class="num">offset (nm)</th><th class="num">found</th><th class="num">T<sub>f</sub> (K)</th><th class="num">freeze lag (nm)</th><th class="num">bits written ✓</th></tr></thead>
+      <tbody>${row}\n${rowsMean}</tbody></table></div></div>
+    <div class="figs" id="anal-profs">${tracks}</div>
+    ${tables}`;
+  drawStudyCharts(st, dataByTrack);
+  studyCompBar(S.M.study_film);        // the film's component: the top bar's Component control, as on a write tab
+  S._studyDraw = S.M.study_film ? { M: S.M.study_film, st, lagM, size } : null;
+  if (S.M.study_film) {
+    if (sameSeq) drawStudyFilmBits(st, S.M.study_film, lagM);   // the write tab's bits row, over the writes
+    drawStudyFilmAxis(S.M.study_film, size);
+  }
+  renderStudyFilm();
+  REC.study = { n: ns, pooled: pooledSd == null ? null : Math.round(pooledSd * 100) / 100,
+    jitter: meanStd(jitterPer).map(v => v == null ? null : Math.round(v * 100) / 100),
+    tf: meanStd(tf).map(v => v == null ? null : +v.toFixed(1)),
+    lag: meanStd(lag).map(v => v == null ? null : Math.round(v * 100) / 100),
+    sameSeq, nTracks: dataByTrack.size };
+}
+// the study's lanes are not covered by drawAll, so window resizes re-draw them from the stored inputs and the
+// cached film grids (a grid not fetched yet just re-triggers the fetch)
+function onStudyResize() {
+  const d = S._studyDraw; if (!d || S.stage !== STU) return;
+  const { M, st, lagM, size } = d;
+  if (!$("study-film")) return;
+  if (st.sameSeq) drawStudyFilmBits(st, M, lagM);
+  drawStudyFilmAxis(M, size);
+  const parts = studyFilmParts(M);
+  const p = parts.find(x => x.key === (S.studyFilmPart || "")) || parts.find(x => x.key === "whole") || parts[0];
+  if (studyFilmGrids[p.file]) drawStudyFilm($("study-film"), M, studyFilmGrids[p.file]);
+  else renderStudyFilm();
+}
+// one bit of the bits lanes (the write tab's and the study's): the intended-bit chip at the bit's x
+// (lag-shifted), the fraction bar under it, and the arrow in the chip; the callers keep their own per-frame or
+// per-write data. bar(): null (no bar), -1 (grey: erased, not yet written), or the fraction written correctly.
+function drawBit(ctx, y0, want, x0, x1, bar, text, alpha = 1) {
+  ctx.fillStyle = want ? rgb(LUT.m, idxDiv(want * .45)) : css("--rule"); ctx.fillRect(x0 + .5, y0 + 2, x1 - x0 - 1, 18);
+  const F = bar();
+  if (F != null) {
+    if (F >= 0) {
+      const fw = (x1 - x0 - 1) * Math.max(0, Math.min(1, F));
+      ctx.fillStyle = css("--ok"); ctx.fillRect(x0 + .5, y0 + 24, fw, 4);
+      ctx.fillStyle = css("--bad"); ctx.fillRect(x0 + .5 + fw, y0 + 24, x1 - x0 - 1 - fw, 4);
+    } else { ctx.fillStyle = css("--rule"); ctx.fillRect(x0 + .5, y0 + 24, x1 - x0 - 1, 4); }
+    if (x1 - x0 > 26 && text) { ctx.globalAlpha = alpha; ctx.fillStyle = css("--muted"); ctx.fillText(text, (x0 + x1) / 2, y0 + 35); ctx.globalAlpha = 1; }
+  }
+  if (x1 - x0 > 9) { ctx.fillStyle = css("--ink"); ctx.fillText(want > 0 ? "↑" : want < 0 ? "↓" : "0", (x0 + x1) / 2, y0 + 11); }
+}
+// the bits lanes' row geometry (the write tab's and the study's): a multi-track row gets its label line
+const bitsGeom = { head: p => p.n_tracks > 1 ? 13 : 0, row: p => 40 + (p.n_tracks > 1 ? 13 : 0), shown: p => Math.min(p.n_tracks, 8) };
+// the study's averaged film (from hamrvis study): the writes' final films, drawn through the run film lane's
+// drawing code: fit's canvas, the film's view and height (filmScale's maths at the full film, filmH), filmGround's
+// fill, gridImage's raster with the single-run film's m<sub>z</sub> colour (LUT.m) and putFilm. A void pixel
+// (no magnetic atom) is empty.
+const studyLx = (M, size) => (M && M.nx * M.pitch_nm) || (size && +size[0]) || 1;
+const studyContentW = cv => Math.max(200, (cv.clientWidth || (cv.parentElement ? cv.parentElement.clientWidth : 1000)) - 16);
+const studyView = (Wc, Lx, Ly) => {                                  // the film window: all of it (no zoom on the average)
+  const sx = Wc / Lx, h = Ly > Lx ? Math.min(Math.round(Wc * Ly / Lx), Math.round(.6 * innerHeight)) : Math.round(Wc * Ly / Lx);
+  return { sx, sy: sx, y0: 0, y1: Ly, x0: 0, x1: Lx, scrolled: false, py: y => h - y * sx, h };             // filmH's cap for a film taller than its lane
+};
+function drawStudyFilm(cv, M, grid) {
+  const pitch = M.pitch_nm, Lx = studyLx(M), Ly = M.ny * pitch;
+  const Wc = studyContentW(cv), V = studyView(Wc, Lx, Ly);
+  const { ctx } = fit(cv, V.h);
+  const pal = Array.from({ length: 256 }, (_, i) => rgbOf(LUT.m, i)), gx = { p: pitch, o: -(M.atom_pitch_nm || pitch) / 2 };
+  ctx.fillStyle = css("--lane"); ctx.fillRect(0, 0, Wc, V.h);
+  ctx.fillStyle = `rgb(${LUT.void})`; ctx.fillRect(0, V.py(Ly), Lx * V.sx, Ly * V.sy);                       // filmGround, the full window
+  const col = i => { const v = grid[i]; return v !== v ? LUT.void : pal[idxDiv(v)]; };
+  const im = cached(grid, `${Wc}x${V.h}x${dpr()}`, () => {                                                   // per grid, until the lane is resized
+    const g = gridImage(M.nx, M.ny, col, gx, gx, 0, Ly, Wc, V.h, { x0: 0, x1: Lx });
+    g.top = V.py(g.y1); g.bot = V.py(g.y0); return g;
+  });
+  putFilm(ctx, im, Wc, (x, w) => (x - V.x0) * V.sx);                 // the film's own x, not the runs' window
+}
+// the averaged-film figure's bits row: the write tab's bits lane, static -- the intended bits (chips, each
+// shifted to the mean freeze lag), and under each a bar of the fraction, over the writes, that the bit was
+// written correctly at the end (each write's own analysis rows, as the lane reads them)
+function drawStudyFilmBits(st, M, lag) {
+  const cv = $("study-bits"); if (!cv) return;
+  const { A, h, size } = st;
+  const Lx = studyLx(M, size);
+  const shown = bitsGeom.shown(h), hh = bitsGeom.row(h) * shown;
+  const Wc = studyContentW(cv), { ctx } = fit(cv, hh);
+  ctx.font = `600 11.5px ${css("--font")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (let t = 0; t < shown; t++) {
+    const y0 = (shown - 1 - t) * bitsGeom.row(h) + bitsGeom.head(h), x0t = bitOrigin(h, t);
+    if (h.n_tracks > 1) { ctx.save(); ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "left"; ctx.fillStyle = css("--muted"); ctx.fillText(`track ${t + 1}`, 4, y0 - 6); ctx.restore(); ctx.textAlign = "center"; }
+    for (let b = 0; b < h.bits_per_track; b++) {
+      const want = Math.sign(h.sequence[t * h.bits_per_track + b] * h.field_uz);
+      const x0 = (x0t + b * h.BL - lag) / Lx * Wc, x1 = (x0t + (b + 1) * h.BL - lag) / Lx * Wc;
+      if (x1 < 0 || x0 > Wc) continue;
+      const fs = [];
+      for (const e of A) {
+        const an = Array.isArray(e.analysis) ? (e.analysis.find(x => x.track === t) || e.analysis[0]) : e.analysis;
+        const rows = (an && an.grains) || [];
+        let n = 0, ok = 0;
+        rows.forEach(a => { if (a.track === t && a.bit === b && erasedInBit(a)) { n++; if (a.correct) ok++; } });
+        if (n) fs.push(ok / n);
+      }
+      drawBit(ctx, y0, want, x0, x1, () => fs.length ? fs.reduce((s, v) => s + v, 0) / fs.length : -1);
+    }
+  }
+  const nb = $("note-study-bits");
+  if (nb) nb.innerHTML = [`intended bits, each chip shifted to the mean freeze lag (${lag != null ? `${fmt(lag, 2)} nm` : "0 nm"})`,
+    `bar: the fraction that the bit was written correctly, over the ${A.length} writes`,
+    "grey: no write erased the bit"].map(p => `<span>${p}</span>`).join("");
+}
+// the x axis under the averaged film: the lanes' axis, ticked the same way as their x (nm) axis
+function drawStudyFilmAxis(M, size) {
+  const cv = $("study-axis"); if (!cv) return;
+  const Lx = studyLx(M, size), { ctx, w } = fit(cv, 20);
+  ctx.font = `500 11px ${css("--font")}`;
+  axisTicks(ctx, w, 0, Lx, Lx);
+}
+// the parts of the stored study film (hamrvis study / reduce's study stage): one averaged final film per
+// component; a block stored before parts (a single "file") is one default part
+const studyFilmParts = M => (M.parts && M.parts.length) ? M.parts
+  : [{ key: "0", label: "whole film", file: M.file || "study_film.f32" }];
+const studyFilmGrids = {};                                        // cached per file, so switching part does not refetch
+// the top bar's Component control (#comp-ctl / #comp-btns), the same markup the write tab fills in syncControls:
+// while the Average tab is up it picks the averaged film's component instead of a run's. A run tab's setStage0
+// calls syncControls, which overwrites this, so the two never fight over the control.
+function studyCompBar(M) {
+  const ctl = $("comp-ctl"), btns = $("comp-btns");
+  const P = M ? studyFilmParts(M) : [];
+  ctl.hidden = P.length < 2;
+  if (P.length < 2) return;
+  const sig = "study:" + P.map(p => p.key).join();
+  if (btns.dataset.sig !== sig) {
+    btns.dataset.sig = sig;
+    btns.innerHTML = P.map(p => `<button data-k="${p.key}" title="each write's last frame, that component's per-grain m<sub>z</sub>|m|, averaged over the ${p.n} writes${p.key === "whole" ? " (whole grain: every component of a grain, as VAMPIRE's grain:magnetisation)" : ""}">${p.label}</button>`).join("");
+  }
+  const sel = (S.studyFilmPart && P.find(x => x.key === S.studyFilmPart)) || P.find(x => x.key === "whole") || P[0];
+  for (const b of btns.children) b.setAttribute("aria-pressed", String(b.dataset.k) === String(sel.key));
+}
+async function renderStudyFilm(key) {
+  const M = S.M && S.M.study_film, cv = $("study-film");
+  if (!M || !cv) return;
+  if (key != null) S.studyFilmPart = key;
+  const P = studyFilmParts(M);
+  const p = (S.studyFilmPart && P.find(x => x.key === S.studyFilmPart))
+    || (P.some(x => x.key === "whole") ? P.find(x => x.key === "whole") : P[0]);
+  if (S.studyFilmPart !== p.key) S.studyFilmPart = p.key;
+  studyCompBar(M);
+  try {
+    let grid = studyFilmGrids[p.file];
+    if (!grid) studyFilmGrids[p.file] = grid = new Float32Array(await getBuf(p.file));
+    if (!cv.isConnected) return;
+    drawStudyFilm(cv, M, grid);
+    REC.study_film = { n: M.n, nx: M.nx, ny: M.ny, part: p.key,
+      parts: P.map(x => ({ key: x.key, label: x.label, file: x.file, n: x.n })) };
+  } catch (e) {
+    if (cv.isConnected) cv.replaceWith(Object.assign(document.createElement("p"), { className: "note",
+      textContent: `The averaged film could not be read (${e.message}). Run hamrvis study on the bundle to add it.` }));
+  }
+}
+// the film view and film-only controls make no part of the average; a run tab restores them. The top bar stays,
+// showing only Component (the averaged film's, if it has more than one) -- the same control and place a write tab
+// uses, so the two look identical; syncControls (a run tab's) re-hides what each control needs afterwards.
+const barControls = ["view-ctl", "colour-ctl", "layer-ctl", "smooth-ctl", "matlines-ctl", "track-ctl", "z-ctl", "w-ctl", "cells-ctl", "pol-ctl", "wv-ctl"];
+function showStudyView(on) {
+  document.querySelector(".work").hidden = !!on;
+  // the analysis is the only section on the average, with no work section above it, so it takes no separator
+  $("analysis").classList.toggle("nohead", on);
+  for (const id of barControls) $(id).hidden = on;   // comp-ctl stays: the average's film component, as on a write tab
+  $("sets").hidden = true;
+  $("details").hidden = true;
+}
+
 // Grid of a down-track profile chart (drawJitterFit and drawReanalysis share the scale): film x across the top,
 // mean m_z from −1 to 1; returns the data-to-pixel maps {toX, toY}.
 function profileAxes(chart, margin, xMin, xMax, xTitle) {
@@ -3300,6 +3676,10 @@ function bindControls() {
     goTrack(+b.dataset.t);
     b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 250);
   };
+  document.addEventListener("click", ev => {                                   // a press elsewhere closes the pinned film help
+    if (ev.target.closest(".navhelp")) return;
+    document.querySelectorAll(".navhelp.open").forEach(n => navhelpOpen(n.querySelector(".navhelp-btn"), false));
+  });
   [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"]].forEach(([id, v]) => $(id).onclick = () => {
     S.view = v; if (v === "atoms" && S.colour === "minm" && colKind(cur()) !== "top") S.colour = "mz"; syncControls(); redraw(); });
   [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"], ["c-mat", "material"]].forEach(([id, v]) => $(id).onclick = () => {
@@ -3307,6 +3687,7 @@ function bindControls() {
     syncControls(); redraw(); });
   $("comp-btns").onclick = ev => {
     const b = ev.target.closest("button"); if (!b) return;
+    if (S.stage === STU) { renderStudyFilm(b.dataset.k); return; }     // the averaged film's component, not a run's
     S.comp = /^\d+$/.test(b.dataset.k) ? +b.dataset.k : b.dataset.k;
     for (const d of Object.values(D)) if (d.parts) useComp(d);
     if (S.view === "atoms" && S.colour === "minm" && colKind(cur()) !== "top") S.colour = "mz";
@@ -3397,7 +3778,7 @@ function bindControls() {
   };
   $("save-png").hidden = !!EMB;
   $("save-png").onclick = savePng;
-  window.addEventListener("resize", () => { if (cur() && isDefaultWindow()) fitWindow(); redraw(); });   // not while the stage is still loading
+  window.addEventListener("resize", () => { if (cur() && isDefaultWindow()) fitWindow(); redraw(); if (S.stage === STU) onStudyResize(); });   // not while the stage is still loading
 }
 function themeChanged() { buildLuts(); _st = null; _stCache.clear(); redraw(); drawAnalysis(); drawSets(); }
 let _last = 0;
@@ -3451,6 +3832,7 @@ function prefetch(d) {
   for (const s of d.snaps.filter(s => s.step > step).slice(0, 2)) for (const k of kinds) snapArray(d, k, s.index);
 }
 function savePng() {
+  if (S.stage === STU) return;
   const r = dpr(), cs = LANES.map(L => L.canvas).concat([$("axis-top")]), head = 40 * r;
   const W = Math.max(...cs.map(c => c.width)), H = cs.reduce((s, c) => s + c.height + 6 * r, head);
   const out = off(W, H), x = out.getContext("2d");
@@ -3470,6 +3852,13 @@ async function setStage(st) {
   try { await setStage0(st); } finally { requestAnimationFrame(() => busy(-1)); }   // after the first drawAll of the tab
 }
 async function setStage0(st) {
+  if (st === STU) {                                              // the Average tab: no film, the study's own sections
+    showStudyView(true); renderStudy();
+    document.querySelectorAll("#chain button").forEach(b => b.setAttribute("aria-pressed", b.dataset.stage === st));
+    try { history.replaceState(null, "", "#" + st); } catch (err) { /* sandboxed */ }
+    return;
+  }
+  showStudyView(false);
   let d;
   try {
     d = await loadStage(st);
@@ -3481,6 +3870,7 @@ async function setStage0(st) {
     return;
   }
   const e = d.e;
+  if (S.stage !== st) return;                                       // a newer tab went while this one loaded; its own setStage0 now owns the page
   fitWindow(); S.follow = true;
   S.f = S.fa = e.hamr ? 0 : d.nF - 1;
   const C = cellGeom(d);
@@ -3521,6 +3911,15 @@ function buildChain() {
     b.innerHTML = `<b>${e.title}</b><span>${e.v1 ? "" : e.id + " · "}${runSub(e)}</span>`;
     b.title = e.segments ? e.segments.join("\n") : e.source;
     b.onclick = () => setStage(e.id);
+    nav.appendChild(b);
+  }
+  const st = studySet();                                          // the Average tab, over two or more compatible writes
+  if (st) {
+    const b = document.createElement("button");
+    b.dataset.stage = STU;
+    b.innerHTML = `<b>Average</b><span>${st.A.length} writes</span>`;
+    b.title = "The writes' profiles and transition positions, averaged across the writes (docs/study-averaging.md for every formula)";
+    b.onclick = () => setStage(STU);
     nav.appendChild(b);
   }
 }
@@ -3569,8 +3968,8 @@ async function main() {
   document.title = `${S.M.name} HAMR run`;
   buildChain();
   const want = location.hash.slice(1);
-  await setStage(S.M.byId[want] ? want : any.id);
-  window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (S.M.byId[h] && h !== S.stage) setStage(h); });
+  await setStage(S.M.byId[want] ? want : (want === STU ? STU : any.id));   // #average works from the URL; renderStudy notes if incompatible
+  window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if ((S.M.byId[h] || h === STU) && h !== S.stage) setStage(h); });
 }
 window.HV_TEST = { MAT_COLOURS, scoreGrains, scoreOf, lagOf, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
                    filmTip, drawAll, seek, nearestSnap, smoothed, filmScale, filmH, laneW, lanes: () => LANES };   // read back by the tests

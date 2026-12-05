@@ -41,12 +41,12 @@ class ViewerNavigation(unittest.TestCase):
             with self.subTest(scenario=scenario, step=name):
                 self.assertAlmostEqual(s["sx"], s["sy"], delta=1e-9 * s["sx"], msg="x and y scales differ")
                 self.assertAlmostEqual(s["h"], o["h"], delta=0.5 if name != "whole-centred" else 1e9, msg="the lane changed height")
-        self.assertTrue(o["hint"], "no navigation hint on first view")
-        self.assertFalse(o["help"], "the controls list shows without hovering ?")
+        self.assertFalse(o["help"], "the controls list shows without asking (the ? is how to see it)")
         self.assertTrue(S["help-hover"]["help"], "hovering ? does not show the controls")
+        self.assertTrue(S["help-click"]["help"], "pressing ? does not pin the controls open")
+        self.assertFalse(S["help-click-close"]["help"], "a second press of ? does not close the controls")
         self.assertFalse(o["fitShown"], "↔ shown although the opening view holds the whole film (⌂ does the same)")
         self.assertTrue(S["whole-centred"]["fitShown"], "↔ hidden although the opening view does not hold the whole film")
-        self.assertFalse(S["wheel-in"]["hint"], "the hint stays after zooming")
         self.assertEqual((o["x0"], o["x1"], o["y0"] <= 1e-9 and o["y1"] >= Ly - 1e-9), (0, o["dspan"], True))
 
         w = S["wheel-in"]

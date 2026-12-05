@@ -468,7 +468,11 @@ class Bundles(unittest.TestCase):
         out = os.path.join(self.tmp, "again")
         reduce.reduce([os.path.join(SCEN, "rewrite")], out, workers=1)
         reduce.reduce([os.path.join(SCEN, "write-only")], out, workers=1)
-        self.assertEqual(sorted(os.listdir(out)), ["manifest.json", "write"])
+        # only the bundle: the manifest, one folder per run, plus the study's averaged-film files (none here:
+        # a single write, and the study needs a second compatible one)
+        listed = sorted(os.listdir(out))
+        self.assertTrue(listed[0] == "manifest.json" and listed[-1] == "write", listed)
+        self.assertTrue(all(f.startswith("study_film_") for f in listed[1:-1]), listed)
         with tempfile.TemporaryDirectory() as d:
             open(os.path.join(d, "notes.txt"), "w").write("not a bundle")
             with self.assertRaises(SystemExit):
